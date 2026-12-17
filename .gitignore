@@ -1,0 +1,16 @@
+# Data and large outputs stay out of the repo
+*.mat
+*.npy
+*.tif
+*.tiff
+*.h5
+*.mp4
+*.csv
+figs/
+# MATLAB / OS clutter
+*.asv
+*.m~
+*.autosave
+slprj/
+.DS_Store
+Thumbs.db
