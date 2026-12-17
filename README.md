@@ -47,8 +47,11 @@ Requires MATLAB R2021a or newer. No toolboxes are needed.
 - Puff blocks: `spot0001.bmp` trials are puff trials, `spot_blank.bmp` trials are no-puff.
 - dF/F = (mean of `F - 0.7*Fneu` in the response window - mean in the 1 s before
   onset) / median of `F - 0.7*Fneu` over the block.
-- The response window (1 s) starts 2 frames after onset to skip the
-  photostimulation artifact.
+- Artifact blanking: "Blank frames from onset" (default 2 = onset frame and the
+  next one) and "Blank frames before onset" (default 0) are set to NaN in all
+  traces, rasters and population plots. The baseline window (1 s) ends before the
+  blanked pre-onset frames; the response window (1 s) starts after the blanked
+  post-onset frames.
 - Frame rate defaults to 30 Hz (not stored in the data files); adjust it in the GUI.
 - Statistics: Welch's t-test across trials against the control condition.
 

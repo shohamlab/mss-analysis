@@ -27,8 +27,12 @@ function MSS_Day1_Explorer(dataDir)
 %     Fc    = F - r*Fneu                       (r = neuropil coefficient)
 %     F0    = median(Fc) over the whole block  (per cell, floored at 1)
 %     dF/F  = (mean Fc in response window - mean Fc in pre-onset baseline) / F0
-%   The response window starts "skip" frames after the onset frame so that the
-%   photostimulation artifact (onset frame and the frame after it) is excluded.
+%   Artifact blanking: frames from the onset frame onward ("Blank frames from onset",
+%   default 2 = onset frame + the next one) and, optionally, frames just before the
+%   onset ("Blank frames before onset", default 0) are set to NaN in all traces,
+%   rasters and population plots. The baseline window ends right before the blanked
+%   pre-onset frames and the response window starts right after the blanked
+%   post-onset frames.
 %
 %   Comparisons with the control condition use Welch's t-test across trials;
 %   z = (mean - control mean) / control SD.
@@ -94,8 +98,12 @@ addHeader('Processing');
 efFs   = addField('Frame rate (Hz)',         numField(30,  [0.1 1000]));
 efNp   = addField('Neuropil coefficient',    numField(0.7, [0 2]));
 efBase = addField('Baseline before onset (s)', numField(1, [0.03 60]));
-efSkip = addField('Skip frames after onset', numField(2,   [0 200]));
+efSkip = addField('Blank frames from onset', numField(2,   [0 200]));
 efSkip.RoundFractionalValues = 'on';
+efSkip.Tooltip = 'Frames set to NaN starting at the onset frame (2 = onset frame and the next one).';
+efBlankPre = addField('Blank frames before onset', numField(0, [0 200]));
+efBlankPre.RoundFractionalValues = 'on';
+efBlankPre.Tooltip = 'Frames set to NaN just before the onset frame; the baseline ends before them.';
 efResp = addField('Response window (s)',     numField(1,   [0.03 60]));
 efPre  = addField('Trace: time before (s)',  numField(2,   [0.03 60]));
 efPost = addField('Trace: time after (s)',   numField(4,   [0.03 120]));
@@ -279,6 +287,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         P.np   = efNp.Value;
         P.base = efBase.Value;
         P.skip = round(efSkip.Value);
+        P.blankPre = round(efBlankPre.Value);
         P.resp = efResp.Value;
         P.pre  = efPre.Value;
         P.post = efPost.Value;
@@ -455,9 +464,10 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         X = nan(numel(trials), numel(R.rel));
         for j = 1:numel(trials)
             o = B.onsets(trials(j));
-            b = mean(f(o - R.nB : o - 1));
+            b = mean(f(o - R.bp - R.nB : o - R.bp - 1));
             X(j, :) = (f(o + R.rel) - b) / R.F0(k);
         end
+        X(:, R.blank) = NaN;
     end
 
     function drawTraces()
@@ -483,6 +493,11 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         cla(ax);  hold(ax, 'on');
         patch(ax, [w0 w1 w1 w0], yl([1 1 2 2]), [1 0.88 0.45], ...
             'EdgeColor', 'none', 'FaceAlpha', 0.35);
+        if any(R.blank)
+            bt = R.t(R.blank);  hf = 0.5 / R.P.fs;
+            patch(ax, [bt(1)-hf bt(end)+hf bt(end)+hf bt(1)-hf], yl([1 1 2 2]), [0.85 0.85 0.85], ...
+                'EdgeColor', 'none', 'FaceAlpha', 0.6);
+        end
         hs = gobjects(0);  names = {};
         if hasCtrl
             hs(end+1) = shadedTrace(ax, tt, m2, e2, [0.45 0.45 0.45]);
@@ -494,7 +509,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         hold(ax, 'off');
         ax.XLim = [tt(1) tt(end)];  ax.YLim = yl;
         xlabel(ax, 'Time from onset (s)');  ylabel(ax, 'dF/F');
-        title(ax, sprintf('Cell %d: mean \\pm SEM (shaded: response window)', k), ...
+        title(ax, sprintf('Cell %d: mean \\pm SEM (yellow: response window, grey: blanked)', k), ...
             'FontWeight', 'normal');
         legend(ax, hs, names, 'Location', 'northeast', 'Interpreter', 'none', ...
             'Box', 'off', 'FontSize', 8);
@@ -1127,19 +1142,22 @@ F0(~(F0 >= 1)) = 1;
 nB = max(1, round(P.base * P.fs));
 nR = max(1, round(P.resp * P.fs));
 sk = max(0, round(P.skip));
+bp = 0;
+if isfield(P, 'blankPre'), bp = max(0, round(P.blankPre)); end
 nPre = max(1, round(P.pre * P.fs));
 nPost = max(sk + nR, round(P.post * P.fs));
 rel = -nPre : nPost - 1;
 on = Bk.onsets(:);
 nTr = numel(on);
-ok = (on - max(nB, nPre) >= 1) & (on + nPost - 1 <= T);
+blank = rel >= -bp & rel < sk;            % artifact frames, NaN in all traces
+ok = (on - max(nB + bp, nPre) >= 1) & (on + nPost - 1 <= T);
 nCond = numel(C.labels);
 resp = nan(nC, nTr);
 sumTr = zeros(nC, numel(rel), nCond);
 cnt = zeros(1, nCond);
 for i = find(ok)'
     o = on(i);
-    b = double(mean(Fc(:, o - nB : o - 1), 2));
+    b = double(mean(Fc(:, o - bp - nB : o - bp - 1), 2));
     r = double(mean(Fc(:, o + sk : o + sk + nR - 1), 2));
     resp(:, i) = (r - b) ./ F0;
     cc = C.idx(i);
@@ -1148,6 +1166,7 @@ for i = find(ok)'
 end
 avgTr = sumTr ./ reshape(max(cnt, 1), 1, 1, []);
 avgTr(:, :, cnt == 0) = NaN;
+avgTr(:, blank, :) = NaN;
 M = nan(nC, nCond);  SD = nan(nC, nCond);  N = zeros(1, nCond);
 condTrials = cell(1, nCond);
 for cc = 1:nCond
@@ -1161,7 +1180,8 @@ for cc = 1:nCond
 end
 R.P = P;
 R.F0 = F0;
-R.nB = nB;  R.nR = nR;
+R.nB = nB;  R.nR = nR;  R.bp = bp;
+R.blank = blank;
 R.rel = rel;
 R.t = rel / P.fs;
 R.ok = ok;
