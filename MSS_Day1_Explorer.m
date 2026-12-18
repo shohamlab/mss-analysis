@@ -60,6 +60,16 @@ function MSS_Day1_Explorer(dataDir)
 %   then Dunnett comparisons with a reference condition (multcompare, Statistics
 %   Toolbox; falls back to Bonferroni-corrected Welch tests without it).
 %
+%   Influence tab: for every activated SLM target and every other cell (beyond an
+%   exclusion radius) of one day, influence = (response on target trials - response on
+%   blank trials) / SD of blank trials. Cells get barrel labels from the tuning index
+%   (|index| >= threshold, optionally significant to A or B) or from the DMD ROI they sit
+%   in; influence is summarised for same-barrel / other-barrel / unassigned cells, vs
+%   distance, and vs target-cell tuning similarity (cosine, or Pearson over >= 3
+%   conditions). Same-vs-other is tested by permuting the cells' barrel labels, raw and
+%   after removing the distance trend, and with fitlme when available.
+%   Recording days are always analysed separately.
+%
 %   Tuning tab: tuning index = (|A| - |B|) / (|A| + |B|) from the mean dF/F of each cell
 %   in two block/condition pairs (e.g. short vs long whisker puff, DMD roi 1 vs roi 2),
 %   and the "network" analysis: effects of significant non-target responders to each
@@ -107,6 +117,8 @@ summaryTbl = table();
 tun        = [];                   % tuning index results (Tuning tab)
 anovaRes   = [];                   % per-cell ANOVA results (ANOVA tab)
 netRes     = [];                   % network analysis results (Tuning tab)
+infRes     = [];                   % influence analysis results (Influence tab)
+simList    = struct('bi', {}, 'label', {});   % conditions offered for tuning vectors
 topOrder   = [];
 popOrder   = [];
 xy         = [];
@@ -316,9 +328,57 @@ disableDefaultInteractivity(axAnovaMap);
 tblAnova = uitable(gAR, 'CellSelectionCallback', @onAnovaSelect);
 tblAnova.Layout.Row = 2;  tblAnova.Layout.Column = [1 2];
 
+tabInf = uitab(tabs, 'Title', 'Influence');
+gInf = uigridlayout(tabInf, [1 2]);
+gInf.ColumnWidth = {340, '1x'};
+gInfL = uigridlayout(gInf, [1 2]);
+gInfL.ColumnWidth = {150, '1x'};  gInfL.RowSpacing = 4;  gInfL.Padding = [2 2 2 2];
+try gInfL.Scrollable = 'on'; catch, end
+infRowH = {};
+infHeader('Targets and trials');
+ddInfType  = infField('Block type', uidropdown(gInfL, 'Items', {'cellseries'}));
+ddInfTrials = infField('Trials', uidropdown(gInfL, ...
+    'Items', {'SLM only (no DMD light)', 'SLM + DMD roi 1', 'SLM + DMD roi 2', 'All SLM-target trials'}, ...
+    'ItemsData', {'none', 'DMD roi 1', 'DMD roi 2', 'all'}));
+cbInfAct  = infWide(uicheckbox(gInfL, 'Value', true, ...
+    'Text', 'Only targets that were activated (Welch vs blank)'));
+cbInfFlag = infWide(uicheckbox(gInfL, 'Value', true, 'Text', 'Skip flagged SLM spots'));
+infHeader('Barrel labels');
+ddInfLabel = infField('Label cells by', uidropdown(gInfL, ...
+    'Items', {'Tuning index (Tuning tab)', 'DMD ROI'}, 'ItemsData', {'tuning', 'roi'}));
+efInfThr = infField('|tuning index| at least', uieditfield(gInfL, 'numeric', 'Value', 0.3, 'Limits', [0 1]));
+cbInfSigAB = infWide(uicheckbox(gInfL, 'Value', true, ...
+    'Text', 'and significant response to A or B'));
+infHeader('Influence');
+ddInfMetric = infField('Influence measure', uidropdown(gInfL, ...
+    'Items', {'z vs blank (diff / blank SD)', 'dF/F minus blank'}, 'ItemsData', {'z', 'dff'}));
+efPx     = infField('Pixel size (um/px)', uieditfield(gInfL, 'numeric', 'Value', 1, 'Limits', [1e-3 100]));
+efPx.Tooltip = 'Pixel size of the imaging frame. With 1, all distances are in pixels.';
+efInfRad = infField('Exclude cells within (um)', uieditfield(gInfL, 'numeric', 'Value', 25, 'Limits', [0 1000]));
+efInfRad.Tooltip = 'Cells this close to the target are left out (direct light / off-target activation).';
+efInfBin = infField('Distance bin (um)', uieditfield(gInfL, 'numeric', 'Value', 25, 'Limits', [1 1000]));
+efInfPerm = infField('Permutations', uieditfield(gInfL, 'numeric', 'Value', 1000, 'Limits', [0 1e5], ...
+    'RoundFractionalValues', 'on'));
+infHeader('Tuning similarity (optional)');
+lbSimConds = infWide(uilistbox(gInfL, 'Items', {}, 'Multiselect', 'on'), 120);
+lbSimConds.Tooltip = 'Conditions whose mean dF/F form each cell''s tuning vector (Ctrl/Shift-click, at least 2).';
+ddSimMetric = infField('Similarity', uidropdown(gInfL, ...
+    'Items', {'Cosine (2+ conditions)', 'Pearson (3+ conditions)'}, 'ItemsData', {'cosine', 'pearson'}));
+cbSimZ = infWide(uicheckbox(gInfL, 'Value', true, 'Text', 'z-score each condition across cells first'));
+infWide(uibutton(gInfL, 'Text', 'Run influence analysis', 'FontWeight', 'bold', ...
+    'ButtonPushedFcn', @(~,~) runInfluence()), 30);
+taInf = infWide(uitextarea(gInfL, 'Editable', 'off', 'FontName', 'Consolas', 'FontSize', 10, ...
+    'Value', {'Set the options and press "Run influence analysis".'}), 260);
+gInfR = uigridlayout(gInf, [2 2]);
+axInfBar = uiaxes(gInfR);
+axInfMat = uiaxes(gInfR);
+axInfDist = uiaxes(gInfR);
+axInfSim = uiaxes(gInfR);
+
 populateDayList();
 populateBlockList();
 populateTuningLists();
+populateInfluenceLists();
 updateRoiControls();
 setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(blocks), dataDir, roiMsg));
 
@@ -349,6 +409,23 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
     function ef = numField(val, lims)
         ef = uieditfield(ctl, 'numeric', 'Value', val, 'Limits', lims, ...
             'ValueChangedFcn', @(~,~) recompute(false));
+    end
+
+    function comp = infField(label, comp)
+        infRowH{end+1} = 22;  gInfL.RowHeight = infRowH;
+        lab = uilabel(gInfL, 'Text', label);
+        lab.Layout.Row = numel(infRowH);  lab.Layout.Column = 1;
+        comp.Layout.Row = numel(infRowH);  comp.Layout.Column = 2;
+    end
+
+    function comp = infWide(comp, h)
+        if nargin < 2, h = 22; end
+        infRowH{end+1} = h;  gInfL.RowHeight = infRowH;
+        comp.Layout.Row = numel(infRowH);  comp.Layout.Column = [1 2];
+    end
+
+    function infHeader(txt)
+        infWide(uilabel(gInfL, 'Text', txt, 'FontWeight', 'bold'), 24);
     end
 
     function setStatus(msg)
@@ -402,6 +479,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         summaryTbl = table();
         tun = [];
         netRes = [];
+        infRes = [];
         topOrder = [];  popOrder = [];  xy = [];
         fig.Name = ['MSS explorer  -  ' dataDir];
         ddType.Items = [{'All'} types];
@@ -413,13 +491,15 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         populateDayList();
         populateBlockList();
         populateTuningLists();
+        populateInfluenceLists();
         updateRoiControls();
         setStatus(sprintf('Switched to %s: %d blocks found. %s Select a block to load it.', ...
             dataDir, numel(blocks), roiMsg));
     end
 
     function clearDisplays()
-        for ax = [axMap axTrace axRaster axPop axTgt axDist axSum axTunSc axTunMap axNet axAnovaBar axAnovaMap]
+        for ax = [axMap axTrace axRaster axPop axTgt axDist axSum axTunSc axTunMap axNet axAnovaBar ...
+                axAnovaMap axInfBar axInfMat axInfDist axInfSim]
             legend(ax, 'off');
             colorbar(ax, 'off');
             cla(ax);
@@ -431,6 +511,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         taNet.Value = {'Compute a tuning index, then press "Network effects".'};
         tblAnova.Data = table();  lblAnova.Text = '';
         lbAnova.Items = {};  ddAnovaRef.Items = {'-'};
+        taInf.Value = {'Set the options and press "Run influence analysis".'};
     end
 
     function populateBlockList()
@@ -971,6 +1052,367 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         if r <= numel(topOrder), setCell(topOrder(r)); end
     end
 
+%% ================================================================== nested: influence
+    function populateInfluenceLists()
+        tps = intersect({'cellseries', 'DMDcellseries'}, unique({blocks.type}), 'stable');
+        if isempty(tps), tps = {'(no cellseries blocks)'}; end
+        ddInfType.Items = tps;
+        % conditions that can form tuning vectors: everything except single-cell SLM
+        % targets and controls (e.g. puff, DMD roi 1, DMD roi 2, no SLM + DMD roi 1 ...)
+        simList = struct('bi', {}, 'label', {});
+        items = {};
+        for bi = 1:numel(blocks)
+            try
+                Bs = loadStimInfo(dataDir, blocks(bi));
+                Cs = buildConditions(Bs, 'SLM + DMD', blocks(bi).type);
+            catch
+                continue
+            end
+            for cc = 1:numel(Cs.labels)
+                if Cs.isCtrl(cc) || ~isnan(Cs.condTarget(cc)), continue; end
+                simList(end+1) = struct('bi', bi, 'label', Cs.labels{cc}); %#ok<AGROW>
+                items{end+1} = sprintf('%s | %s', blocks(bi).name, Cs.labels{cc}); %#ok<AGROW>
+            end
+        end
+        lbSimConds.Items = items;
+        lbSimConds.ItemsData = 1:numel(items);
+        lbSimConds.Value = zeros(1, 0);
+    end
+
+    function [V, names] = tuningVectors(sel, P)
+        % mean dF/F of every cell in each selected condition (cells x conditions)
+        V = [];  names = {};
+        bis = unique([simList(sel).bi], 'stable');
+        for b = bis
+            if b == curBlock && ~isempty(B), Bk = B; else, Bk = getBlock(b, true); end
+            Ck = buildConditions(Bk, 'SLM + DMD', blocks(b).type);
+            Rk = computeResponses(Bk, Ck, P);
+            for j = sel(:)'
+                if simList(j).bi ~= b, continue; end
+                cc = find(strcmp(Ck.labels, simList(j).label), 1);
+                if isempty(cc), continue; end
+                if ~isempty(V) && size(V, 1) ~= size(Rk.M, 1)
+                    error('MSS:sim', '%s has a different number of cells.', blocks(b).name);
+                end
+                V = [V, Rk.M(:, cc)]; %#ok<AGROW>
+                names{end+1} = sprintf('%s | %s', blocks(b).name, simList(j).label); %#ok<AGROW>
+            end
+        end
+    end
+
+    function runInfluence()
+        typ = ddInfType.Value;
+        idx = find(strcmp({blocks.type}, typ));
+        if isempty(idx), return; end
+        P = readParams();
+        Pw = P;  Pw.test = 'welch';  Pw.fdr = false;     % influence is always vs blank trials
+        trialSel = ddInfTrials.Value;
+        pxs = efPx.Value;
+        rad = efInfRad.Value;
+        binW = efInfBin.Value;
+
+        % ---- barrel labels (0 = unassigned, NaN = excluded)
+        if strcmp(ddInfLabel.Value, 'tuning')
+            if isempty(tun)
+                uialert(fig, 'Compute a tuning index on the Tuning tab first.', 'Influence');
+                return
+            end
+            L = labelsFromTuning(tun.idx, tun.sigA, tun.sigB, efInfThr.Value, cbInfSigAB.Value);
+            labNames = {'A-tuned', 'B-tuned'};
+            labLong = {['A: ' tun.nameA], ['B: ' tun.nameB]};
+        else
+            if isempty(roi)
+                uialert(fig, 'No DMD ROIs for this day (needs DMDStim.mat, 1xRef.tif, 2xRef.tif).', 'Influence');
+                return
+            end
+            L = double(roi.cellRoi);
+            nLab = max([L; 0]);
+            labNames = arrayfun(@(k) sprintf('roi %d', k), 1:nLab, 'UniformOutput', false);
+            labLong = labNames;
+        end
+        if isempty(labNames) || ~any(L > 0)
+            uialert(fig, 'No cells received a barrel label with these settings.', 'Influence');
+            return
+        end
+        nCells = numel(L);
+        if isempty(xy) || size(xy, 1) ~= nCells
+            xy = cellPositions(cellLoc, nCells);
+            fov = max(512, ceil(max(xy(:))));
+        end
+
+        % ---- optional tuning vectors for similarity
+        V = [];  simNames = {};
+        sel = lbSimConds.Value;
+        dlg = uiprogressdlg(fig, 'Title', 'Influence', 'Cancelable', 'on', 'Message', 'Preparing ...');
+        cleanupObj = onCleanup(@() delete(dlg));
+        if numel(sel) >= 2
+            dlg.Message = 'Computing tuning vectors ...';
+            try
+                [V, simNames] = tuningVectors(sel, P);
+            catch err
+                uialert(fig, err.message, 'Tuning similarity');
+                return
+            end
+            if size(V, 1) ~= nCells
+                uialert(fig, 'Tuning-vector conditions have a different number of cells.', 'Tuning similarity');
+                return
+            end
+            if strcmp(ddSimMetric.Value, 'pearson') && size(V, 2) < 3
+                uialert(fig, 'Pearson similarity needs at least 3 conditions; use cosine for 2.', 'Tuning similarity');
+                return
+            end
+        end
+
+        % ---- collect target -> cell pairs
+        tI = {};  cI = {};  infC = {};  dst = {};  bl = {};  tid = {};
+        nT = 0;  skipAct = 0;  skipFlag = 0;  notes = {};
+        for ii = 1:numel(idx)
+            if dlg.CancelRequested, return; end
+            bi = idx(ii);
+            dlg.Value = (ii - 1) / numel(idx);
+            dlg.Message = sprintf('Processing %s (%d of %d)', blocks(bi).name, ii, numel(idx));
+            try
+                if bi == curBlock && ~isempty(B), Bk = B; else, Bk = getBlock(bi, false); end
+                if size(Bk.F, 1) ~= nCells
+                    notes{end+1} = sprintf('%s: cell count differs, skipped', blocks(bi).name); %#ok<AGROW>
+                    continue
+                end
+                Ck = buildConditions(Bk, 'SLM + DMD', typ);
+                Rk = computeResponses(Bk, Ck, Pw);
+            catch err
+                notes{end+1} = sprintf('%s: %s', blocks(bi).name, err.message); %#ok<AGROW>
+                continue
+            end
+            ctrl = autoControl(Ck);
+            if ctrl == 0
+                notes{end+1} = sprintf('%s: no blank condition, skipped', blocks(bi).name); %#ok<AGROW>
+                continue
+            end
+            for cc = 1:numel(Ck.labels)
+                tc = Ck.condTarget(cc);
+                if isnan(tc), continue; end
+                switch trialSel
+                    case 'none', useIt = Ck.condDmdCtrl(cc);
+                    case 'all',  useIt = true;
+                    otherwise,   useIt = strcmp(Ck.condDmd{cc}, trialSel);
+                end
+                if ~useIt, continue; end
+                ks = Ck.condSpot(cc);
+                if cbInfFlag.Value && ks <= numel(Bk.stim.flag) && Bk.stim.flag(ks) ~= 0
+                    skipFlag = skipFlag + 1;  continue
+                end
+                S = contrastStats(Rk, cc, ctrl);
+                if cbInfAct.Value && ~(S.p(tc) < P.alpha && S.d(tc) > 0)
+                    skipAct = skipAct + 1;  continue
+                end
+                cells = find(~Rk.bad & isfinite(L));
+                cells(cells == tc) = [];
+                dd = hypot(xy(cells, 1) - xy(tc, 1), xy(cells, 2) - xy(tc, 2)) * pxs;
+                keep = dd > rad;
+                cells = cells(keep);  dd = dd(keep);
+                if strcmp(ddInfMetric.Value, 'z'), v = S.z(cells); else, v = S.d(cells); end
+                okv = isfinite(v);
+                nT = nT + 1;
+                tI{end+1} = repmat(tc, sum(okv), 1); %#ok<AGROW>
+                cI{end+1} = cells(okv); %#ok<AGROW>
+                infC{end+1} = v(okv); %#ok<AGROW>
+                dst{end+1} = dd(okv); %#ok<AGROW>
+                bl{end+1} = repmat(bi, sum(okv), 1); %#ok<AGROW>
+                tid{end+1} = repmat(nT, sum(okv), 1); %#ok<AGROW>
+            end
+        end
+        if nT == 0
+            uialert(fig, sprintf(['No usable targets (%d not activated, %d flagged). Try unticking ' ...
+                '"Only targets that were activated" or another trial type.'], skipAct, skipFlag), 'Influence');
+            return
+        end
+        tI = vertcat(tI{:});  cI = vertcat(cI{:});  infl = vertcat(infC{:});
+        dst = vertcat(dst{:});  bl = vertcat(bl{:});  tid = vertcat(tid{:});
+        pcat = pairCategory(L(tI), L(cI));      % 1 same, 2 other, 3 cell unassigned, 4 target unassigned
+        catNames = {'same barrel', 'other barrel', 'cell unassigned', 'target unassigned'};
+
+        % ---- distance correction and statistics
+        edges = 0:binW:(max(dst) + binW);
+        [~, dbin] = histc(dst, edges); %#ok<HISTC>
+        binMean = accumarray(dbin, infl, [numel(edges) 1], @mean, NaN);
+        resid = infl - binMean(dbin);
+        nPerm = round(efInfPerm.Value);
+        dlg.Message = sprintf('Permutation test (%d shuffles) ...', nPerm);
+        dlg.Indeterminate = 'on';
+        [dRaw, pRaw] = permTestBarrel(infl, tI, cI, L, nPerm);
+        [dRes, pRes] = permTestBarrel(resid, tI, cI, L, nPerm);
+        lmeTxt = {};
+        if exist('fitlme', 'file') > 0 && license('test', 'Statistics_Toolbox')
+            try
+                use = pcat <= 3;
+                cn = categorical(catNames(pcat(use))', {'other barrel', 'same barrel', 'cell unassigned'});
+                tbl = table(infl(use), cn, categorical(dbin(use)), categorical(tid(use)), ...
+                    'VariableNames', {'influence', 'category', 'distbin', 'target'});
+                lme = fitlme(tbl, 'influence ~ category + distbin + (1|target)');
+                co = lme.Coefficients;
+                r = find(strcmp(co.Name, 'category_same barrel'));
+                if ~isempty(r)
+                    lmeTxt = {sprintf('fitlme (influence ~ category + distance bin + (1|target)):'), ...
+                        sprintf('  same - other barrel = %.4f +/- %.4f (SE), p = %.3g', ...
+                        co.Estimate(r), co.SE(r), co.pValue(r))};
+                end
+                if isempty(r)
+                    lmeTxt = {'fitlme: no same-barrel coefficient (too few same-barrel pairs?)'};
+                end
+            catch err
+                lmeTxt = {['fitlme failed: ' err.message]};
+            end
+        end
+
+        % ---- similarity per pair
+        sim = [];
+        if ~isempty(V)
+            Vz = V;
+            if cbSimZ.Value
+                Vz = (V - mean(V, 1, 'omitnan')) ./ std(V, 0, 1, 'omitnan');
+            end
+            sim = pairSimilarity(Vz, tI, cI, ddSimMetric.Value);
+        end
+
+        infRes = struct('pairs', table(tI, cI, bl, tid, infl, dst, pcat, ...
+            'VariableNames', {'target', 'cell', 'block', 'targetCondition', 'influence', 'distance_um', 'category'}), ...
+            'categoryNames', {catNames}, 'labels', L, 'labelNames', {labLong}, ...
+            'sameMinusOther', dRaw, 'pPerm', pRaw, 'sameMinusOtherDistCorr', dRes, 'pPermDistCorr', pRes, ...
+            'nTargets', nT, 'type', typ, 'trials', trialSel, 'metric', ddInfMetric.Value, ...
+            'exclusionRadius_um', rad, 'pixelSize_um', pxs, 'similarityConditions', {simNames});
+        if ~isempty(sim), infRes.pairs.similarity = sim; end
+
+        drawInfluence(infl, dst, pcat, tI, cI, L, labNames, edges, dbin, sim, dRaw, pRaw, pRes);
+
+        % ---- text summary
+        u = '(um)';  if pxs == 1, u = '(px)'; end
+        txt = {sprintf('%s blocks, %s', typ, ddInfTrials.Items{strcmp(ddInfTrials.ItemsData, trialSel)}), ...
+            sprintf('Targets used: %d (skipped: %d not activated, %d flagged)', nT, skipAct, skipFlag), ...
+            sprintf('Pairs: %d, exclusion radius %g %s', numel(infl), rad, u), ...
+            sprintf('Labels: %s', strjoin(labLong, ' / ')), ...
+            sprintf('Cells per label: %s, unassigned %d', mat2str(arrayfun(@(k) sum(L == k), 1:numel(labNames))), sum(L == 0)), ...
+            '', sprintf('%-18s %7s %9s %8s', 'category', 'n', 'mean', 'SEM')};
+        for k = 1:4
+            x = infl(pcat == k);
+            txt{end+1} = sprintf('%-18s %7d %9.4f %8.4f', catNames{k}, numel(x), mean(x), ...
+                std(x) / sqrt(max(numel(x), 1))); %#ok<AGROW>
+        end
+        txt = [txt, {'', 'Same minus other barrel (permuting cell labels):', ...
+            sprintf('  raw:               %+.4f, p = %.3g', dRaw, pRaw), ...
+            sprintf('  distance-corrected: %+.4f, p = %.3g', dRes, pRes)}];
+        if ~isempty(lmeTxt), txt = [txt, {''}, lmeTxt]; end
+        if ~isempty(sim)
+            okS = isfinite(sim);
+            rr = corrcoef(sim(okS), infl(okS));
+            txt = [txt, {'', sprintf('Similarity (%s, %d conditions): r(influence, similarity) = %.3f', ...
+                ddSimMetric.Value, size(V, 2), rr(1, 2))}];
+        end
+        if ~isempty(notes), txt = [txt, {'', 'Notes:'}, notes]; end
+        taInf.Value = txt;
+        setStatus('Influence analysis finished (results also go to the workspace export).');
+        clear cleanupObj
+    end
+
+    function drawInfluence(infl, dst, pcat, tI, cI, L, labNames, edges, dbin, sim, dRaw, pRaw, pRes)
+        nLab = numel(labNames);
+        col = [0.8 0.15 0.15; 0.15 0.35 0.75; 0.55 0.55 0.55];
+
+        % 1) same / other / unassigned, per target barrel
+        ax = axInfBar;  cla(ax);
+        mu = nan(nLab, 3);  se = nan(nLab, 3);
+        for t = 1:nLab
+            for k = 1:3
+                x = infl(L(tI) == t & pcat == k);
+                mu(t, k) = mean(x);  se(t, k) = std(x) / sqrt(max(numel(x), 1));
+            end
+        end
+        hold(ax, 'on');
+        if nLab == 1
+            bh = bar(ax, 1, mu, 'grouped');
+        else
+            bh = bar(ax, 1:nLab, mu, 'grouped');
+        end
+        for k = 1:3
+            bh(k).FaceColor = col(k, :);
+            errorbar(ax, bh(k).XEndPoints, mu(:, k)', se(:, k)', 'k.', 'LineStyle', 'none');
+        end
+        yline(ax, 0, 'k:');
+        hold(ax, 'off');
+        ax.XTick = 1:nLab;
+        ax.XTickLabel = strcat('target', {' '}, labNames);
+        ylabel(ax, 'Influence (mean \pm SEM)');
+        legend(ax, bh, {'same barrel', 'other barrel', 'unassigned cells'}, 'Box', 'off', 'Location', 'best');
+        title(ax, sprintf('Same - other: %+.3f (perm p = %.3g; distance-corrected p = %.3g)', dRaw, pRaw, pRes), ...
+            'FontWeight', 'normal');
+
+        % 2) target label x cell label matrix
+        ax = axInfMat;  cla(ax);
+        lt = L(tI);  lc = L(cI);
+        rowsL = [1:nLab 0];
+        Mx = nan(nLab + 1);  Nx = zeros(nLab + 1);
+        for a = 1:nLab + 1
+            for b = 1:nLab + 1
+                sel = lt == rowsL(a) & lc == rowsL(b);
+                Nx(a, b) = sum(sel);
+                if Nx(a, b) > 0, Mx(a, b) = mean(infl(sel)); end
+            end
+        end
+        imagesc(ax, Mx);
+        colormap(ax, bwr(256));
+        lim = robustAbsMax(Mx(:));  ax.CLim = [-lim lim];
+        cbar = colorbar(ax);  cbar.Label.String = 'Mean influence';
+        hold(ax, 'on');
+        for a = 1:nLab + 1
+            for b = 1:nLab + 1
+                text(ax, b, a, sprintf('%.3f\n(n=%d)', Mx(a, b), Nx(a, b)), ...
+                    'HorizontalAlignment', 'center', 'FontSize', 8);
+            end
+        end
+        hold(ax, 'off');
+        nm = [labNames {'unassigned'}];
+        ax.XTick = 1:nLab + 1;  ax.YTick = 1:nLab + 1;
+        ax.XTickLabel = nm;  ax.YTickLabel = strcat('target', {' '}, nm);
+        ax.YDir = 'reverse';
+        xlabel(ax, 'Responding cell');
+        title(ax, 'Mean influence: target label (rows) x cell label (columns)', 'FontWeight', 'normal');
+
+        % 3) influence vs distance
+        ax = axInfDist;  cla(ax);  hold(ax, 'on');
+        ctr = edges(1:end-1) + diff(edges) / 2;
+        hs = gobjects(0);
+        for k = 1:3
+            [m, e] = binStats(infl(pcat == k), dbin(pcat == k), numel(edges) - 1);
+            hs(end+1) = shadedTrace(ax, ctr, m, e, col(k, :)); %#ok<AGROW>
+        end
+        yline(ax, 0, 'k:');
+        hold(ax, 'off');
+        if efPx.Value == 1, xlabel(ax, 'Distance from target (px)'); else, xlabel(ax, 'Distance from target (\mum)'); end
+        ylabel(ax, 'Influence');
+        legend(ax, hs, {'same barrel', 'other barrel', 'unassigned cells'}, 'Box', 'off', 'Location', 'best');
+        title(ax, 'Influence vs distance (mean \pm SEM per bin)', 'FontWeight', 'normal');
+
+        % 4) influence vs tuning similarity
+        ax = axInfSim;  cla(ax);  legend(ax, 'off');
+        if isempty(sim)
+            text(ax, 0.5, 0.5, {'Select 2 or more conditions under', '"Tuning similarity" to see this plot.'}, ...
+                'Units', 'normalized', 'HorizontalAlignment', 'center');
+            return
+        end
+        se2 = -1:0.2:1;
+        [~, sb] = histc(sim, se2); %#ok<HISTC>
+        sb(sb == numel(se2)) = numel(se2) - 1;           % include sim == 1 in the last bin
+        okb = sb > 0 & isfinite(infl);
+        [m, e] = binStats(infl(okb), sb(okb), numel(se2) - 1);
+        hold(ax, 'on');
+        shadedTrace(ax, se2(1:end-1) + 0.1, m, e, [0.2 0.2 0.2]);
+        yline(ax, 0, 'k:');
+        hold(ax, 'off');
+        ax.XLim = [-1 1];
+        xlabel(ax, 'Target-cell tuning similarity');
+        ylabel(ax, 'Influence');
+        title(ax, 'Influence vs tuning similarity (all pairs, mean \pm SEM)', 'FontWeight', 'normal');
+    end
+
 %% ================================================================== nested: ANOVA
     function populateAnova()
         labs = C.labels;
@@ -1280,7 +1722,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         ddTunCond(kk).Value = labs{nonCtrl};
     end
 
-    function [e, name] = tuningEffect(kk)
+    function [e, name, sig] = tuningEffect(kk)
         bi = ddTunBlk(kk).Value;
         lab = ddTunCond(kk).Value;
         if bi == curBlock && ~isempty(B), Bk = B; else, Bk = getBlock(bi, true); end
@@ -1292,6 +1734,8 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         Rk = computeResponses(Bk, Ck, readParams());
         e = Rk.M(:, cc);
         name = sprintf('%s | %s', blocks(bi).name, lab);
+        S = contrastStats(Rk, cc, autoControl(Ck));     % significance with the panel's test
+        sig = S.sig;
     end
 
     function computeTuning()
@@ -1299,8 +1743,8 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
             'Message', 'Computing responses for A and B ...');
         cleanupObj = onCleanup(@() delete(dlg));
         try
-            [eA, nameA] = tuningEffect(1);
-            [eB, nameB] = tuningEffect(2);
+            [eA, nameA, sigA] = tuningEffect(1);
+            [eB, nameB, sigB] = tuningEffect(2);
         catch err
             uialert(fig, err.message, 'Tuning index');
             return
@@ -1315,7 +1759,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         end
         ti = (abs(eA) - abs(eB)) ./ (abs(eA) + abs(eB));
         tun = struct('idx', ti, 'eA', eA, 'eB', eB, 'nameA', nameA, 'nameB', nameB, ...
-            'params', readParams());
+            'sigA', sigA, 'sigB', sigB, 'params', readParams());
         drawTuning();
         setStatus(sprintf('Tuning index computed for %d cells (%d prefer A, %d prefer B).', ...
             sum(isfinite(ti)), sum(ti > 0), sum(ti < 0)));
@@ -1659,6 +2103,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         out.dmdRoi          = roi;
         out.anova           = anovaRes;
         out.network         = netRes;
+        out.influence       = infRes;
         assignin('base', 'mss', out);
         setStatus('Results written to the variable "mss" in the base workspace.');
     end
@@ -2188,6 +2633,67 @@ if m == 0, return; end
 qs = ps(:) .* m ./ (1:m)';
 qs = min(1, flipud(cummin(flipud(qs))));
 q(okp(o)) = qs;
+end
+
+function L = labelsFromTuning(ti, sigA, sigB, thr, needSig)
+% 1 = A-tuned, 2 = B-tuned, 0 = unassigned, NaN = no tuning value.
+L = zeros(numel(ti), 1);
+ok = true(numel(ti), 1);
+if needSig, ok = sigA(:) | sigB(:); end
+L(ti(:) >= thr & ok) = 1;
+L(ti(:) <= -thr & ok) = 2;
+L(~isfinite(ti(:))) = NaN;
+end
+
+function pc = pairCategory(lt, lc)
+% 1 same barrel, 2 other barrel, 3 cell unassigned, 4 target unassigned.
+pc = zeros(numel(lt), 1);
+pc(lt > 0 & lc > 0 & lt == lc) = 1;
+pc(lt > 0 & lc > 0 & lt ~= lc) = 2;
+pc(lt > 0 & lc == 0) = 3;
+pc(lt == 0) = 4;
+end
+
+function [d, p] = permTestBarrel(v, tI, cI, L, nPerm)
+% Same-barrel minus other-barrel mean, and a two-sided permutation p-value from
+% shuffling the barrel labels of all labelled cells.
+c = pairCategory(L(tI), L(cI));
+d = mean(v(c == 1)) - mean(v(c == 2));
+p = NaN;
+if nPerm < 1 || ~isfinite(d), return; end
+valid = find(isfinite(L));
+nul = nan(nPerm, 1);
+st = rng;  rng(0);                    % reproducible
+for k = 1:nPerm
+    Lp = L;
+    Lp(valid) = L(valid(randperm(numel(valid))));
+    cp = pairCategory(Lp(tI), Lp(cI));
+    nul(k) = mean(v(cp == 1)) - mean(v(cp == 2));
+end
+rng(st);
+nul = nul(isfinite(nul));
+p = (1 + sum(abs(nul) >= abs(d))) / (1 + numel(nul));
+end
+
+function s = pairSimilarity(V, tI, cI, metric)
+% Similarity of the tuning vectors (rows of V) of each target / cell pair.
+A = V(tI, :);  C = V(cI, :);
+if strcmp(metric, 'pearson')
+    A = A - mean(A, 2);  C = C - mean(C, 2);
+end
+s = sum(A .* C, 2) ./ (sqrt(sum(A.^2, 2)) .* sqrt(sum(C.^2, 2)));
+end
+
+function [m, e] = binStats(v, bin, nBins)
+m = nan(1, nBins);  e = nan(1, nBins);
+for b = 1:nBins
+    x = v(bin == b);
+    x = x(isfinite(x));
+    if ~isempty(x)
+        m(b) = mean(x);
+        e(b) = std(x) / sqrt(numel(x));
+    end
+end
 end
 
 function [p, F] = onewayAnova(resp, trialSets)

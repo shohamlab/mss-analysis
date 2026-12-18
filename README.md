@@ -75,6 +75,28 @@ opens any other folder.
 
 Data files are not stored in this repository (see `.gitignore`).
 
+### Influence tab (barrel-to-barrel network effects)
+
+Recording days are always analysed separately (cells are not matched across days).
+
+1. **Targets**: every SLM target in the day's cellseries or DMDcellseries blocks (choose
+   SLM-only or SLM + DMD trials); by default only targets that were themselves activated
+   (Welch vs blank) and whose spot was not flagged.
+2. **Influence** of a target on every other cell: (response on target trials - response
+   on blank trials) / SD of blank trials (or plain dF/F difference). All cells are used,
+   not only significant responders; cells within an exclusion radius of the target are
+   left out (set the pixel size to work in um).
+3. **Barrel labels**: from the tuning index on the Tuning tab (|index| >= threshold,
+   optionally significant to A or B; others unassigned) or from the DMD ROI a cell is in.
+4. **Results**: same-barrel / other-barrel / unassigned influence per target barrel; a
+   target-label x cell-label matrix; influence vs distance; influence vs tuning
+   similarity (cosine of the cells' response vectors over chosen conditions, or Pearson
+   with 3+ conditions).
+5. **Statistics**: same-minus-other difference tested by permuting the cells' barrel
+   labels, raw and after subtracting the mean influence at each distance; plus
+   `fitlme(influence ~ category + distance bin + (1|target))` when the Statistics Toolbox
+   is available.
+
 ### DMD ROIs (day 2 now; day 1 once its files are added)
 
 If the day folder contains `DMDStim.mat` (`SequenceParameters.roiMask_stack`, masks in
