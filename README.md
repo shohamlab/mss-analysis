@@ -73,8 +73,26 @@ opens any other folder.
 
 Data files are not stored in this repository (see `.gitignore`).
 
+### DMD ROIs (day 2 now; day 1 once its files are added)
+
+If the day folder contains `DMDStim.mat` (`SequenceParameters.roiMask_stack`, masks in
+1x-FOV pixels), `1xRef.tif` and `2xRef.tif`, the 2x reference (downsampled by 2) is
+located in the 1x reference with `normxcorr2` (Image Processing Toolbox). The masks are
+mapped into the 2x imaging frame, drawn on all maps, and each cell is assigned to the ROI
+it lies in (within 2 px; `DMD_ROI` column in the tables). **Check DMD ROI registration...**
+shows the alignment. `cell_loc` is `[x y]` (verified against the 2x reference image and
+against DMD ROI selectivity on day 2).
+
+### ANOVA tab
+
+Per-cell one-way ANOVA of trial responses across selected conditions (presets: DMD roi 1
+or 2 with no SLM / each SLM spot), with Dunnett comparisons against a reference
+condition via `multcompare` (Statistics Toolbox; Bonferroni-corrected Welch tests if it
+is unavailable). Shows how many cells are higher / lower than the reference per
+condition, a map of significant cells and a table.
+
 ## Credits
 
 The per-trial baseline dF/F, signed-rank + FDR statistics, negative-F cell exclusion,
-tuning index and network analysis follow Darnel's earlier analysis scripts
+tuning index, network analysis, DMD ROI registration and per-cell ANOVA follow Darnel's earlier analysis scripts
 (`MSSload.m`, `MSSplots.m`, `get_responsestats3.m`, `stimtrigresponse_allcells.m`).

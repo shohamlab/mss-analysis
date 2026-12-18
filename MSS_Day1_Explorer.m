@@ -50,6 +50,16 @@ function MSS_Day1_Explorer(dataDir)
 %   p-values can be FDR-corrected across cells (Benjamini-Hochberg), per condition.
 %   z = (mean - control mean) / control SD.
 %
+%   DMD ROIs: if the day folder holds DMDStim.mat (SequenceParameters.roiMask_stack,
+%   in 1x-FOV pixels), 1xRef.tif and 2xRef.tif, the 2x reference (downsampled 2x) is
+%   located inside the 1x reference with normxcorr2 (Image Processing Toolbox), the
+%   ROI masks are mapped into the 2x imaging frame, drawn on the maps, and every cell
+%   is assigned to the ROI it lies in (within 2 px). cell_loc is [x y].
+%
+%   ANOVA tab: per-cell one-way ANOVA of the trial responses across chosen conditions,
+%   then Dunnett comparisons with a reference condition (multcompare, Statistics
+%   Toolbox; falls back to Bonferroni-corrected Welch tests without it).
+%
 %   Tuning tab: tuning index = (|A| - |B|) / (|A| + |B|) from the mean dF/F of each cell
 %   in two block/condition pairs (e.g. short vs long whisker puff, DMD roi 1 vs roi 2),
 %   and the "network" analysis: effects of significant non-target responders to each
@@ -87,6 +97,7 @@ end
 logNotes = parseLog(dataDir);
 cellLoc  = loadCellLoc(dataDir);
 types    = unique({blocks.type}, 'stable');
+[roi, roiMsg] = loadDmdRois(dataDir, cellLoc);
 
 B = [];  C = [];  R = [];          % current block data / conditions / results
 curBlock   = 0;
@@ -94,6 +105,7 @@ selCell    = 1;
 cache      = struct('key', {}, 'B', {});
 summaryTbl = table();
 tun        = [];                   % tuning index results (Tuning tab)
+anovaRes   = [];                   % per-cell ANOVA results (ANOVA tab)
 topOrder   = [];
 popOrder   = [];
 xy         = [];
@@ -165,6 +177,10 @@ spTop    = addField('Label top N cells', uispinner(ctl, 'Value', 5, 'Limits', [0
     'RoundFractionalValues', 'on', 'ValueChangedFcn', @(~,~) redraw()));
 cbSig    = addWide(uicheckbox(ctl, 'Text', 'Grey out non-significant cells (selected test)', ...
     'Value', false, 'ValueChangedFcn', @(~,~) redraw()));
+cbRoi   = addWide(uicheckbox(ctl, 'Text', 'Show DMD ROIs', 'Value', true, ...
+    'ValueChangedFcn', @(~,~) redraw()));
+addWide(uibutton(ctl, 'Text', 'Check DMD ROI registration...', ...
+    'ButtonPushedFcn', @(~,~) showRoiRegistration()));
 cbTgts   = addWide(uicheckbox(ctl, 'Text', 'Mark all SLM target cells of this block', ...
     'Value', true, 'ValueChangedFcn', @(~,~) redraw()));
 efCell   = addField('Selected cell (row of F)', uieditfield(ctl, 'numeric', 'Value', 1, ...
@@ -264,10 +280,37 @@ axNet = uiaxes(gNet);
 taNet = uitextarea(gNet, 'Editable', 'off', 'FontName', 'Consolas', 'FontSize', 11, ...
     'Value', {'Compute a tuning index, then press "Network effects".'});
 
+tabAnova = uitab(tabs, 'Title', 'ANOVA');
+gA = uigridlayout(tabAnova, [1 2]);
+gA.ColumnWidth = {310, '1x'};
+gAL = uigridlayout(gA, [9 1]);
+gAL.RowHeight = {22, '1x', 22, 22, 26, 26, 30, 22, 90};
+gAL.Padding = [0 0 0 0];
+uilabel(gAL, 'Text', 'Conditions to compare (Ctrl/Shift-click):', 'FontWeight', 'bold');
+lbAnova = uilistbox(gAL, 'Items', {}, 'Multiselect', 'on');
+uilabel(gAL, 'Text', 'Reference condition (Dunnett control):');
+ddAnovaRef = uidropdown(gAL, 'Items', {'-'});
+gAP = uigridlayout(gAL, [1 2]);
+gAP.Padding = [0 0 0 0];
+uibutton(gAP, 'Text', 'DMD roi 1 + SLM', 'ButtonPushedFcn', @(~,~) anovaPreset(1));
+uibutton(gAP, 'Text', 'DMD roi 2 + SLM', 'ButtonPushedFcn', @(~,~) anovaPreset(2));
+uibutton(gAL, 'Text', 'All conditions vs control', 'ButtonPushedFcn', @(~,~) anovaPreset(0));
+uibutton(gAL, 'Text', 'Run per-cell ANOVA', 'FontWeight', 'bold', ...
+    'ButtonPushedFcn', @(~,~) runAnova());
+uilabel(gAL, 'Text', 'Uses alpha / FDR from the left panel.', 'FontSize', 11);
+lblAnova = uilabel(gAL, 'Text', '', 'WordWrap', 'on', 'FontSize', 11, 'VerticalAlignment', 'top');
+gAR = uigridlayout(gA, [2 2]);
+axAnovaBar = uiaxes(gAR);
+axAnovaMap = uiaxes(gAR);
+disableDefaultInteractivity(axAnovaMap);
+tblAnova = uitable(gAR, 'CellSelectionCallback', @onAnovaSelect);
+tblAnova.Layout.Row = 2;  tblAnova.Layout.Column = [1 2];
+
 populateDayList();
 populateBlockList();
 populateTuningLists();
-setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks), dataDir));
+updateRoiControls();
+setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(blocks), dataDir, roiMsg));
 
 %% ================================================================== nested: layout helpers
     function r = newRow(h)
@@ -341,6 +384,8 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         logNotes = parseLog(dataDir);
         cellLoc  = loadCellLoc(dataDir);
         types    = unique({blocks.type}, 'stable');
+        [roi, roiMsg] = loadDmdRois(dataDir, cellLoc);
+        anovaRes = [];
         B = [];  C = [];  R = [];
         curBlock = 0;  selCell = 1;
         cache = struct('key', {}, 'B', {});
@@ -357,12 +402,13 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         populateDayList();
         populateBlockList();
         populateTuningLists();
-        setStatus(sprintf('Switched to %s: %d blocks found. Select one to load it.', ...
-            dataDir, numel(blocks)));
+        updateRoiControls();
+        setStatus(sprintf('Switched to %s: %d blocks found. %s Select a block to load it.', ...
+            dataDir, numel(blocks), roiMsg));
     end
 
     function clearDisplays()
-        for ax = [axMap axTrace axRaster axPop axTgt axDist axSum axTunSc axTunMap axNet]
+        for ax = [axMap axTrace axRaster axPop axTgt axDist axSum axTunSc axTunMap axNet axAnovaBar axAnovaMap]
             legend(ax, 'off');
             colorbar(ax, 'off');
             cla(ax);
@@ -372,6 +418,8 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         tblTop.Data = table();  lblTop.Text = '';
         tblSum.Data = table();
         taNet.Value = {'Compute a tuning index, then press "Network effects".'};
+        tblAnova.Data = table();  lblAnova.Text = '';
+        lbAnova.Items = {};  ddAnovaRef.Items = {'-'};
     end
 
     function populateBlockList()
@@ -475,6 +523,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         if isempty(kk), kk = find((1:nCond) ~= ctrl, 1); end
         if isempty(kk), kk = 1; end
         ddCond.Value = kk;
+        populateAnova();
         setStatus(sprintf('%s: %d cells, %d trials (%d usable), %d conditions. Control: %s.', ...
             blocks(curBlock).name, size(B.F, 1), numel(B.onsets), sum(R.ok), nCond, ctrlName(ctrl)));
         redraw();
@@ -563,6 +612,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         ax.CLim = [-lim lim];
         cbar = colorbar(ax);
         cbar.Label.String = ddMetric.Value;
+        overlayRois(ax, true);
         overlayTargets(ax, cc, cbTgts.Value, false);
         nTop = spTop.Value;
         if nTop > 0
@@ -701,7 +751,10 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         S = contrastStats(R, cc, ctrl);
         k = selCell;
         tgtTxt = '';
-        if ismember(k, R.allTargets), tgtTxt = '  [SLM target in this block]'; end
+        if ~isempty(roi) && k <= numel(roi.cellRoi) && roi.cellRoi(k) > 0
+            tgtTxt = sprintf('  [in DMD roi %d]', roi.cellRoi(k));
+        end
+        if ismember(k, R.allTargets), tgtTxt = [tgtTxt '  [SLM target in this block]']; end
         lblCell.Text = sprintf('Cell %d at (%.0f, %.0f)%s\ndF/F %.3f | minus ctrl %.3f | z %.2f | p %.2g', ...
             k, xy(k, 1), xy(k, 2), tgtTxt, S.m(k), S.d(k), S.z(k), S.p(k));
         if R.bad(k)
@@ -729,6 +782,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
             else
                 scatter(ax, xy(:, 1), xy(:, 2), 9, V(:, cc), 'filled');
             end
+            overlayRois(ax, false);
             overlayTargets(ax, cc, false, true);
             hold(ax, 'off');
             colormap(ax, bwr(256));
@@ -891,8 +945,9 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         end
         T = table((1:numel(o))', o, round(xy(o, 1)), round(xy(o, 2)), round(S.m(o), 3), ...
             round(S.d(o), 3), round(S.z(o), 2), S.p(o), S.sig(o), round(dist, 1), ismember(o, R.allTargets), ...
+            cellRoiOf(o), ...
             'VariableNames', {'Rank', 'Cell', 'X', 'Y', 'dFF', 'dFF_minus_ctrl', 'z', 'p', ...
-            'Significant', 'DistToTarget_px', 'IsSLMTarget'});
+            'Significant', 'DistToTarget_px', 'IsSLMTarget', 'DMD_ROI'});
         tblTop.Data = T;
         topOrder = o;
         lblTop.Text = sprintf('Top %d cells for "%s", ranked by %s (control: %s). Click a row to select the cell.', ...
@@ -903,6 +958,278 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         if isempty(evt.Indices), return; end
         r = evt.Indices(1, 1);
         if r <= numel(topOrder), setCell(topOrder(r)); end
+    end
+
+%% ================================================================== nested: ANOVA
+    function populateAnova()
+        labs = C.labels;
+        sameItems = isequal(lbAnova.Items, labs);
+        lbAnova.Items = labs;
+        lbAnova.ItemsData = 1:numel(labs);
+        ddAnovaRef.Items = labs;
+        ddAnovaRef.ItemsData = 1:numel(labs);
+        if ~sameItems
+            if B.hasDMD && B.hasSLM && strcmp(ddGroup.Value, 'SLM + DMD')
+                anovaPreset(1, true);
+            else
+                anovaPreset(0, true);
+            end
+        end
+        % results belong to the previous settings / block
+        anovaRes = [];
+        cla(axAnovaBar);  cla(axAnovaMap);  title(axAnovaBar, '');  title(axAnovaMap, '');
+        legend(axAnovaBar, 'off');  colorbar(axAnovaMap, 'off');
+        tblAnova.Data = table();
+        lblAnova.Text = 'Choose conditions and press "Run per-cell ANOVA".';
+    end
+
+    function anovaPreset(k, quiet)
+        if nargin < 2, quiet = false; end
+        if isempty(C), return; end
+        labs = C.labels;
+        if k == 0
+            sel = 1:numel(labs);
+            ref = autoControl(C);
+            if ref == 0, ref = 1; end
+        else
+            key = sprintf('DMD roi %d', k);
+            sel = find(contains(labs, key) & ~contains(labs, 'blank'));
+            ref = sel(startsWith(labs(sel), 'no SLM'));
+            if isempty(sel)
+                if ~quiet
+                    uialert(fig, sprintf(['No "%s" conditions. This preset needs a DMDcellseries ' ...
+                        'block grouped by "SLM + DMD".'], key), 'ANOVA preset');
+                end
+                anovaPreset(0, true);
+                return
+            end
+            if isempty(ref), ref = sel(1); else, ref = ref(1); end
+        end
+        lbAnova.Value = sel;
+        ddAnovaRef.Value = ref;
+    end
+
+    function runAnova()
+        if isempty(R), return; end
+        ref = ddAnovaRef.Value;
+        sel = lbAnova.Value;
+        sel = [ref, setdiff(sel(:)', ref, 'stable')];     % reference first
+        G = numel(sel);
+        if G < 2
+            uialert(fig, 'Select at least two conditions.', 'ANOVA');
+            return
+        end
+        nC = size(R.resp, 1);
+        sets = R.condTrials(sel);
+        [pRaw, Fst] = onewayAnova(R.resp, sets);
+        pA = pRaw;
+        if R.P.fdr, pA = bhfdr(pRaw); end
+        sigA = pA < R.P.alpha;
+        sigA(R.bad) = false;
+        diffs = nan(nC, G - 1);
+        pPH = nan(nC, G - 1);
+        haveStats = license('test', 'Statistics_Toolbox') && exist('multcompare', 'file') > 0;
+        nFallback = 0;
+        dlg = uiprogressdlg(fig, 'Title', 'Per-cell ANOVA', 'Message', 'Post hoc tests ...');
+        sigIdx = find(sigA)';
+        for ii = 1:numel(sigIdx)
+            k = sigIdx(ii);
+            if mod(ii, 20) == 0, dlg.Value = ii / numel(sigIdx); end
+            ys = cell(1, G);  gs = cell(1, G);
+            for gi = 1:G
+                y = R.resp(k, sets{gi});
+                y = y(isfinite(y));
+                ys{gi} = y(:);
+                gs{gi} = repmat(gi, numel(y), 1);
+            end
+            diffs(k, :) = cellfun(@mean, ys(2:end)) - mean(ys{1});
+            done = false;
+            if haveStats && all(cellfun(@numel, ys) >= 2)
+                try
+                    [~, ~, st] = anova1(vertcat(ys{:}), vertcat(gs{:}), 'off');
+                    res = multcompare(st, 'CriticalValueType', 'dunnett', 'Display', 'off');
+                    if istable(res), pv = res{:, end}; else, pv = res(:, 6); end
+                    if numel(pv) == G - 1
+                        pPH(k, :) = pv(:)';
+                        done = true;
+                    end
+                catch
+                end
+            end
+            if ~done
+                nFallback = nFallback + 1;
+                for gi = 2:G
+                    pPH(k, gi - 1) = min(1, welchP(ys{gi}, ys{1}) * (G - 1));
+                end
+            end
+        end
+        delete(dlg);
+        if nFallback == 0
+            method = 'Dunnett (multcompare)';
+        elseif nFallback == numel(sigIdx)
+            method = 'Welch t vs reference, Bonferroni (multcompare not available)';
+        else
+            method = sprintf('Dunnett; Bonferroni Welch for %d cells where Dunnett failed', nFallback);
+        end
+        up = sum(pPH < R.P.alpha & diffs > 0, 1);
+        dn = sum(pPH < R.P.alpha & diffs < 0, 1);
+        anovaRes = struct('conditions', {C.labels(sel)}, 'reference', C.labels{ref}, ...
+            'F', Fst, 'p', pRaw, 'pUsed', pA, 'significant', sigA, 'diffVsRef', diffs, ...
+            'pVsRef', pPH, 'nHigher', up, 'nLower', dn, 'postHoc', method, 'block', blocks(curBlock).name);
+
+        % bar chart: excited / inhibited relative to the reference
+        ax = axAnovaBar;
+        cla(ax);
+        bh = bar(ax, 1:G - 1, [up; dn]', 'grouped');    % scalar x + 1x2 y = one group of two bars
+        bh(1).FaceColor = [0.8 0.15 0.15];  bh(2).FaceColor = [0.15 0.35 0.75];
+        ax.XTick = 1:G - 1;
+        ax.XTickLabel = strcat('G', string(1:G - 1));
+        ylabel(ax, '# cells');
+        legend(ax, {'higher than reference', 'lower than reference'}, 'Box', 'off', 'Location', 'northeast');
+        title(ax, sprintf('%d of %d cells differ across groups (ANOVA); post hoc vs reference', ...
+            sum(sigA), sum(~R.bad)), 'FontWeight', 'normal');
+
+        % map
+        ax = axAnovaMap;
+        cla(ax);  hold(ax, 'on');
+        scatter(ax, xy(~sigA, 1), xy(~sigA, 2), 9, [0.82 0.82 0.82], 'filled');
+        lp = -log10(max(pA, 1e-300));
+        if any(sigA)
+            scatter(ax, xy(sigA, 1), xy(sigA, 2), 26, lp(sigA), 'filled', ...
+                'MarkerEdgeColor', [0.2 0.2 0.2], 'LineWidth', 0.3);
+        end
+        overlayRois(ax, false);
+        if ~isempty(R.allTargets)
+            plot(ax, xy(R.allTargets, 1), xy(R.allTargets, 2), 'd', 'MarkerSize', 8, ...
+                'Color', [0.45 0.1 0.6], 'LineWidth', 1);
+        end
+        hold(ax, 'off');
+        colormap(ax, parula(256));
+        cbar = colorbar(ax);  cbar.Label.String = '-log10 p (ANOVA)';
+        ax.YDir = 'reverse';  ax.DataAspectRatio = [1 1 1];
+        ax.XLim = [0 fov];  ax.YLim = [0 fov];
+        title(ax, 'ANOVA-significant cells (grey: not significant)', 'FontWeight', 'normal');
+        set(ax.Children, 'HitTest', 'off');
+        ax.ButtonDownFcn = @anovaMapClick;
+
+        % table of significant cells
+        cellsSig = find(sigA);
+        [~, o] = sort(pA(cellsSig));
+        cellsSig = cellsSig(o);
+        T = table(cellsSig, round(Fst(cellsSig), 2), pRaw(cellsSig), pA(cellsSig), cellRoiOf(cellsSig), ...
+            'VariableNames', {'Cell', 'F', 'p_ANOVA', 'p_used', 'DMD_ROI'});
+        for gi = 1:G - 1
+            T.(sprintf('G%d_diff', gi)) = round(diffs(cellsSig, gi), 4);
+            T.(sprintf('G%d_p', gi)) = pPH(cellsSig, gi);
+        end
+        tblAnova.Data = T;
+        anovaRes.tableCells = cellsSig;
+
+        names = cell(1, G);
+        names{1} = ['Reference: ' C.labels{ref}];
+        for gi = 2:G
+            names{gi} = sprintf('G%d: %s  (+%d / -%d)', gi - 1, C.labels{sel(gi)}, up(gi - 1), dn(gi - 1));
+        end
+        lblAnova.Text = [sprintf('%s\nPost hoc: %s.\n', blocks(curBlock).name, method), strjoin(names, newline)];
+        setStatus(sprintf('ANOVA done: %d significant cells.', sum(sigA)));
+    end
+
+    function anovaMapClick(~, ~)
+        cp = axAnovaMap.CurrentPoint(1, 1:2);
+        [~, k] = min(hypot(xy(:, 1) - cp(1), xy(:, 2) - cp(2)));
+        setCell(k);
+        setStatus(sprintf('Selected cell %d (traces on the Response map tab).', k));
+    end
+
+    function onAnovaSelect(~, evt)
+        if isempty(evt.Indices) || isempty(anovaRes), return; end
+        r = evt.Indices(1, 1);
+        if r <= numel(anovaRes.tableCells)
+            setCell(anovaRes.tableCells(r));
+            setStatus(sprintf('Selected cell %d (traces on the Response map tab).', anovaRes.tableCells(r)));
+        end
+    end
+
+%% ================================================================== nested: DMD ROIs
+    function updateRoiControls()
+        if isempty(roi)
+            cbRoi.Enable = 'off';
+            cbRoi.Text = 'Show DMD ROIs (none found for this day)';
+            cbRoi.Tooltip = 'Needs DMDStim.mat, 1xRef.tif and 2xRef.tif in the day folder.';
+        else
+            cbRoi.Enable = 'on';
+            cbRoi.Text = sprintf('Show DMD ROIs (%d found)', numel(roi.roiIdx));
+            cbRoi.Tooltip = roiMsg;
+        end
+    end
+
+    function r = cellRoiOf(o)
+        if isempty(roi) || max(o) > numel(roi.cellRoi)
+            r = nan(numel(o), 1);
+        else
+            r = roi.cellRoi(o(:));
+        end
+    end
+
+    function overlayRois(ax, withLabels)
+        if isempty(roi) || ~cbRoi.Value, return; end
+        [H, W, nR] = size(roi.masks);
+        for k = 1:nR
+            col = roiColor(roi.roiIdx(k));
+            contour(ax, 1:W, 1:H, double(roi.masks(:, :, k)), [0.5 0.5], ...
+                'LineColor', col, 'LineWidth', 1.5);
+            if withLabels
+                [yy, xx] = find(roi.masks(:, :, k));
+                text(ax, min(xx), min(yy) - 8, sprintf('DMD roi %d', roi.roiIdx(k)), ...
+                    'Color', col, 'FontWeight', 'bold', 'FontSize', 9);
+            end
+        end
+    end
+
+    function showRoiRegistration()
+        if isempty(roi)
+            uialert(fig, ['No DMD ROIs for this day. Put DMDStim.mat, 1xRef.tif and 2xRef.tif ' ...
+                'in the day folder (' dataDir ').'], 'DMD ROIs');
+            return
+        end
+        f = uifigure('Name', ['DMD ROI registration - ' dataDir], 'Position', [80 80 1250 620]);
+        g = uigridlayout(f, [1 2]);
+        a1 = uiaxes(g);
+        imagesc(a1, roi.big);  colormap(a1, gray(256));  a1.CLim = robustRange(roi.big);
+        hold(a1, 'on');
+        [h1, w1, nR] = size(roi.M1x);
+        for k = 1:nR
+            contour(a1, 1:w1, 1:h1, double(roi.M1x(:, :, k)), [0.5 0.5], ...
+                'LineColor', roiColor(roi.roiIdx(k)), 'LineWidth', 1.5);
+        end
+        [H, W, ~] = size(roi.masks);
+        rectangle(a1, 'Position', [roi.offset(1) + 0.5, roi.offset(2) + 0.5, W / roi.zoom, H / roi.zoom], ...
+            'EdgeColor', [1 0.9 0], 'LineWidth', 1.5);
+        hold(a1, 'off');
+        a1.DataAspectRatio = [1 1 1];  a1.XLim = [0.5 size(roi.big, 2) + 0.5];  a1.YLim = [0.5 size(roi.big, 1) + 0.5];
+        title(a1, sprintf('1x reference: DMD ROIs and 2x field of view (yellow), corr %.2f', roi.corr), ...
+            'FontWeight', 'normal');
+        a2 = uiaxes(g);
+        imagesc(a2, roi.small);  colormap(a2, gray(256));  a2.CLim = robustRange(roi.small);
+        hold(a2, 'on');
+        for k = 1:nR
+            contour(a2, 1:W, 1:H, double(roi.masks(:, :, k)), [0.5 0.5], ...
+                'LineColor', roiColor(roi.roiIdx(k)), 'LineWidth', 1.5);
+        end
+        if ~isempty(cellLoc)
+            out0 = roi.cellRoi == 0;
+            scatter(a2, cellLoc(out0, 1), cellLoc(out0, 2), 10, [0.6 0.8 1], 'filled');
+            for k = 1:nR
+                in = roi.cellRoi == roi.roiIdx(k);
+                scatter(a2, cellLoc(in, 1), cellLoc(in, 2), 16, roiColor(roi.roiIdx(k)), 'filled', ...
+                    'MarkerEdgeColor', 'w');
+            end
+        end
+        hold(a2, 'off');
+        a2.DataAspectRatio = [1 1 1];  a2.XLim = [0.5 W + 0.5];  a2.YLim = [0.5 H + 0.5];
+        counts = arrayfun(@(k) sum(roi.cellRoi == k), roi.roiIdx);
+        title(a2, sprintf('2x reference with mapped ROIs; cells per ROI: %s', mat2str(counts(:)')), ...
+            'FontWeight', 'normal');
     end
 
 %% ================================================================== nested: tuning
@@ -1012,6 +1339,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         if any(~okc)
             scatter(ax, xy(~okc, 1), xy(~okc, 2), 12, [0.6 0.6 0.6], 'x');
         end
+        overlayRois(ax, true);
         scatter(ax, xy(okc, 1), xy(okc, 2), 24, tun.idx(okc), 'filled', ...
             'MarkerEdgeColor', [0.3 0.3 0.3], 'LineWidth', 0.3);
         plot(ax, xy(selCell, 1), xy(selCell, 2), 'o', 'MarkerSize', 14, 'Color', 'k', 'LineWidth', 1.5);
@@ -1264,6 +1592,8 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         out.summary         = summaryTbl;
         out.excludedCells   = find(R.bad);
         out.tuning          = tun;
+        out.dmdRoi          = roi;
+        out.anova           = anovaRes;
         assignin('base', 'mss', out);
         setStatus('Results written to the variable "mss" in the base workspace.');
     end
@@ -1342,6 +1672,73 @@ for i = 1:numel(f)
         end
     end
 end
+end
+
+function [roi, msg] = loadDmdRois(dataDir, cellLoc)
+% Register the 2x reference inside the 1x reference and map the DMD ROI masks
+% (1x-FOV pixels) into the 2x imaging frame used by F / cell_loc.
+roi = [];
+fS = fullfile(dataDir, 'DMDStim.mat');
+f1 = fullfile(dataDir, '1xRef.tif');
+f2 = fullfile(dataDir, '2xRef.tif');
+if ~(isfile(fS) && isfile(f1) && isfile(f2))
+    msg = 'No DMD ROIs (needs DMDStim.mat, 1xRef.tif and 2xRef.tif).';
+    return
+end
+try
+    s = load(fS, 'SequenceParameters');
+    M = logical(s.SequenceParameters.roiMask_stack);
+    keep = squeeze(any(any(M, 1), 2));
+    M = M(:, :, keep);
+    big = double(imread(f1, 1));
+    small = double(imread(f2, 1));
+    zoom = 2;
+    smallDs = small(1:zoom:end, 1:zoom:end);
+    c = normxcorr2(smallDs, big);
+    [pk, ix] = max(c(:));
+    [yp, xp] = ind2sub(size(c), ix);
+    yoff = yp - size(smallDs, 1);
+    xoff = xp - size(smallDs, 2);
+    [H, W] = size(small);
+    rows = ceil((1:H) / zoom) + yoff;
+    cols = ceil((1:W) / zoom) + xoff;
+    vr = rows >= 1 & rows <= size(M, 1);
+    vc = cols >= 1 & cols <= size(M, 2);
+    masks = false(H, W, size(M, 3));
+    masks(vr, vc, :) = M(rows(vr), cols(vc), :);
+    roiIdx = find(keep);
+    cellRoi = zeros(size(cellLoc, 1), 1);
+    if ~isempty(cellLoc)
+        r = min(max(round(cellLoc(:, 2)), 1), H);
+        cc = min(max(round(cellLoc(:, 1)), 1), W);
+        for k = 1:size(masks, 3)              % lower ROI number wins where they overlap
+            Md = conv2(double(masks(:, :, k)), ones(5), 'same') > 0;   % within 2 px
+            in = Md(sub2ind([H W], r, cc)) & cellRoi == 0;
+            cellRoi(in) = roiIdx(k);
+        end
+    end
+    roi = struct('masks', masks, 'M1x', M, 'roiIdx', roiIdx(:)', 'offset', [xoff yoff], ...
+        'corr', pk, 'zoom', zoom, 'big', big, 'small', small, 'cellRoi', cellRoi);
+    msg = sprintf('DMD ROIs registered (2x FOV at x=%d, y=%d in 1x; corr %.2f).', xoff, yoff, pk);
+    if pk < 0.3
+        msg = [msg ' Low correlation: check the registration.'];
+    end
+catch err
+    roi = [];
+    msg = ['DMD ROI registration failed: ' err.message];
+end
+end
+
+function col = roiColor(k)
+cols = [0 0.6 0.3; 0.95 0.5 0; 0.6 0.2 0.8; 0 0.6 0.9];
+col = cols(mod(k - 1, size(cols, 1)) + 1, :);
+end
+
+function lim = robustRange(img)
+v = sort(img(isfinite(img)));
+if isempty(v), lim = [0 1]; return; end
+lim = [v(max(1, round(0.01 * numel(v)))), v(max(1, round(0.995 * numel(v))))];
+if lim(2) <= lim(1), lim(2) = lim(1) + 1; end
 end
 
 function L = loadCellLoc(dataDir)
@@ -1724,6 +2121,33 @@ if m == 0, return; end
 qs = ps(:) .* m ./ (1:m)';
 qs = min(1, flipud(cummin(flipud(qs))));
 q(okp(o)) = qs;
+end
+
+function [p, F] = onewayAnova(resp, trialSets)
+% One-way ANOVA for every cell (rows of resp) across trial sets (groups).
+nC = size(resp, 1);
+G = numel(trialSets);
+n = zeros(nC, G);  sx = zeros(nC, G);  sxx = zeros(nC, G);
+for g = 1:G
+    X = resp(:, trialSets{g});
+    okx = isfinite(X);
+    X(~okx) = 0;
+    n(:, g) = sum(okx, 2);
+    sx(:, g) = sum(X, 2);
+    sxx(:, g) = sum(X.^2, 2);
+end
+N = sum(n, 2);
+m = sx ./ max(n, 1);
+grand = sum(sx, 2) ./ max(N, 1);
+SSB = sum(n .* (m - grand).^2, 2);
+SSW = sum(sxx - n .* m.^2, 2);
+nG = sum(n > 0, 2);
+dfB = nG - 1;
+dfW = N - nG;
+F = (SSB ./ dfB) ./ (SSW ./ dfW);
+p = nan(nC, 1);
+okp = dfB > 0 & dfW > 0 & isfinite(F) & SSW > 1e-24;
+p(okp) = betainc(dfW(okp) ./ (dfW(okp) + dfB(okp) .* F(okp)), dfW(okp) / 2, dfB(okp) / 2);
 end
 
 function p = welchP(x, y)
