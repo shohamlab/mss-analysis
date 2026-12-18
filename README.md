@@ -15,6 +15,11 @@ MSS_Day1_Explorer('C:\path\to\DT3468\260514')
 
 Requires MATLAB R2021a or newer. No toolboxes are needed.
 
+You can also pass the animal folder (e.g. `...\DT3468`); the first day folder inside it
+opens. Once the GUI is open, the **Day** dropdown at the top of the left panel switches
+between the day folders next to each other (e.g. `260514`, `260521`), and **Browse...**
+opens any other folder.
+
 ### Expected files (one set per block)
 
 | File | Contents |

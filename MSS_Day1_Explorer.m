@@ -4,6 +4,11 @@ function MSS_Day1_Explorer(dataDir)
 %   MSS_Day1_Explorer               asks for the data folder (e.g. ...\DT3468\260514)
 %   MSS_Day1_Explorer(dataDir)      opens that folder directly
 %
+%   dataDir can be one experiment day (e.g. ...\DT3468\260514) or the animal folder
+%   (e.g. ...\DT3468), in which case the first day folder inside it is opened.
+%   Once the GUI is open, the "Day" dropdown switches between the day folders that
+%   sit next to each other (e.g. 260514, 260521); "Browse..." opens any other folder.
+%
 %   Requires MATLAB R2021a or newer (uifigure-based app, no toolboxes needed).
 %
 %   Files expected in dataDir (one set per experimental block):
@@ -50,10 +55,18 @@ if nargin < 1 || isempty(dataDir)
     dataDir = uigetdir(pwd, 'Select the experiment-day folder (e.g. DT3468\260514)');
     if isequal(dataDir, 0), return; end
 end
-dataDir = char(dataDir);
+dataDir = stripSep(char(dataDir));
 
 %% ------------------------------------------------------------------ static data
 blocks = scanBlocks(dataDir);
+if isempty(blocks)
+    % maybe the animal folder was given: open the first day folder inside it
+    inner = listDayFolders(dataDir, false);
+    if ~isempty(inner)
+        dataDir = inner{1};
+        blocks = scanBlocks(dataDir);
+    end
+end
 if isempty(blocks)
     error('MSS:noData', ['No block files (<name>_<type>_<NNNNN>.mat with a matching ' ...
         '_StimTimes.mat) found in\n%s'], dataDir);
@@ -88,6 +101,7 @@ try ctl.Scrollable = 'on'; catch, end
 rowH = {};
 
 addHeader('Data');
+ddDay    = addField('Day', uidropdown(ctl, 'Items', {'-'}, 'ValueChangedFcn', @(~,~) onDayChanged()));
 ddType   = addField('Block type', uidropdown(ctl, 'Items', [{'All'} types], 'Value', 'All', ...
     'ValueChangedFcn', @(~,~) populateBlockList()));
 lbBlocks = addWide(uilistbox(ctl, 'Items', {}, 'ValueChangedFcn', @(~,~) onBlockSelected()), 170);
@@ -187,6 +201,7 @@ uilabel(gSumBtn, 'WordWrap', 'on', 'FontSize', 11, 'Text', ...
 tblSum = uitable(gSum);
 axSum = uiaxes(gSum);
 
+populateDayList();
 populateBlockList();
 setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks), dataDir));
 
@@ -225,6 +240,73 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
     end
 
 %% ================================================================== nested: data flow
+    function populateDayList()
+        days = listDayFolders(fileparts(dataDir), true);
+        if ~any(strcmpi(days, dataDir)), days = [days {dataDir}]; end
+        names = cell(size(days));
+        for j = 1:numel(days)
+            [~, names{j}] = fileparts(days{j});
+        end
+        ddDay.Items = [names {'Browse...'}];
+        ddDay.ItemsData = [days {''}];
+        ddDay.Value = days{find(strcmpi(days, dataDir), 1)};
+        ddDay.Tooltip = dataDir;
+    end
+
+    function onDayChanged()
+        newDir = ddDay.Value;
+        if isempty(newDir)
+            newDir = uigetdir(fileparts(dataDir), 'Select an experiment-day folder');
+            if isequal(newDir, 0)
+                ddDay.Value = dataDir;        % cancelled: stay on the current day
+                return
+            end
+            newDir = stripSep(newDir);
+        end
+        if strcmpi(newDir, dataDir), return; end
+        newBlocks = scanBlocks(newDir);
+        if isempty(newBlocks)
+            uialert(fig, sprintf(['No block files (<name>_<type>_<NNNNN>.mat with a ' ...
+                'matching _StimTimes.mat) found in\n%s'], newDir), 'No data found');
+            ddDay.Value = dataDir;
+            return
+        end
+        % switch day and reset everything that belongs to the previous one
+        dataDir  = newDir;
+        blocks   = newBlocks;
+        logNotes = parseLog(dataDir);
+        cellLoc  = loadCellLoc(dataDir);
+        types    = unique({blocks.type}, 'stable');
+        B = [];  C = [];  R = [];
+        curBlock = 0;  selCell = 1;
+        cache = struct('key', {}, 'B', {});
+        summaryTbl = table();
+        topOrder = [];  popOrder = [];  xy = [];
+        fig.Name = ['MSS explorer  -  ' dataDir];
+        ddType.Items = [{'All'} types];
+        ddType.Value = 'All';
+        ddCond.Items = {'-'};  ddCtrl.Items = {'-'};
+        taNotes.Value = {'Select a block to load it.'};
+        lblCell.Text = '';
+        clearDisplays();
+        populateDayList();
+        populateBlockList();
+        setStatus(sprintf('Switched to %s: %d blocks found. Select one to load it.', ...
+            dataDir, numel(blocks)));
+    end
+
+    function clearDisplays()
+        for ax = [axMap axTrace axRaster axPop axTgt axDist axSum]
+            legend(ax, 'off');
+            colorbar(ax, 'off');
+            cla(ax);
+            title(ax, '');
+        end
+        delete(pnlAll.Children);
+        tblTop.Data = table();  lblTop.Text = '';
+        tblSum.Data = table();
+    end
+
     function populateBlockList()
         if strcmp(ddType.Value, 'All')
             idx = 1:numel(blocks);
@@ -883,6 +965,27 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
 end
 
 %% ====================================================================== local functions
+function d = stripSep(d)
+while numel(d) > 3 && any(d(end) == '/\\')
+    d = d(1:end-1);
+end
+end
+
+function days = listDayFolders(parentDir, includeAll)
+% Sub-folders of parentDir that contain at least one *_StimTimes.mat file.
+days = {};
+if isempty(parentDir) || ~isfolder(parentDir), return; end
+d = dir(parentDir);
+d = d([d.isdir] & ~startsWith({d.name}, '.'));
+for i = 1:numel(d)
+    f = fullfile(parentDir, d(i).name);
+    if ~isempty(dir(fullfile(f, '*_StimTimes.mat')))
+        days{end+1} = f; %#ok<AGROW>
+        if ~includeAll, return; end
+    end
+end
+end
+
 function blocks = scanBlocks(dataDir)
 d = dir(fullfile(dataDir, '*.mat'));
 blocks = struct('base', {}, 'type', {}, 'num', {}, 'name', {});
