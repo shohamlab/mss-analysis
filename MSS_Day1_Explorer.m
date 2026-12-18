@@ -106,6 +106,7 @@ cache      = struct('key', {}, 'B', {});
 summaryTbl = table();
 tun        = [];                   % tuning index results (Tuning tab)
 anovaRes   = [];                   % per-cell ANOVA results (ANOVA tab)
+netRes     = [];                   % network analysis results (Tuning tab)
 topOrder   = [];
 popOrder   = [];
 xy         = [];
@@ -244,8 +245,8 @@ tblSum = uitable(gSum);
 axSum = uiaxes(gSum);
 
 tabTun = uitab(tabs, 'Title', 'Tuning');
-gTun = uigridlayout(tabTun, [4 1]);
-gTun.RowHeight = {26, 26, '1x', '1x'};
+gTun = uigridlayout(tabTun, [5 1]);
+gTun.RowHeight = {26, 26, 26, '1x', '1x'};
 ddTunBlk = gobjects(1, 2);  ddTunCond = gobjects(1, 2);
 for kAB = 1:2
     gRow = uigridlayout(gTun, [1 6]);
@@ -260,15 +261,24 @@ for kAB = 1:2
         uibutton(gRow, 'Text', 'Compute tuning index', 'ButtonPushedFcn', @(~,~) computeTuning());
         uilabel(gRow, 'FontSize', 11, 'WordWrap', 'on', 'Text', ...
             'index = (|A| - |B|) / (|A| + |B|) of each cell''s mean dF/F (+1: prefers A, -1: prefers B)');
-    else
-        gNetCtl = uigridlayout(gRow, [1 2]);
-        gNetCtl.Padding = [0 0 0 0];  gNetCtl.ColumnWidth = {100, '1x'};
-        ddNetType = uidropdown(gNetCtl, 'Items', {'cellseries'});
-        uibutton(gNetCtl, 'Text', 'Network effects', 'ButtonPushedFcn', @(~,~) runNetwork());
-        uilabel(gRow, 'FontSize', 11, 'WordWrap', 'on', 'Text', ...
-            'Effects of significant non-target responders to each SLM target (no-DMD trials), split by tuning sign.');
     end
 end
+gNetRow = uigridlayout(gTun, [1 8]);
+gNetRow.Padding = [0 0 0 0];
+gNetRow.ColumnWidth = {70, 120, 95, 200, 45, 170, 120, '1x'};
+uilabel(gNetRow, 'Text', 'Network:', 'FontWeight', 'bold');
+ddNetType = uidropdown(gNetRow, 'Items', {'cellseries'});
+uilabel(gNetRow, 'Text', 'Split targets by');
+ddNetSplit = uidropdown(gNetRow, ...
+    'Items', {'Target tuning sign', 'Target DMD ROI', 'Target DMD ROI and tuning sign'}, ...
+    'ItemsData', {'tuning', 'roi', 'both'});
+uilabel(gNetRow, 'Text', 'Trials');
+ddNetTrials = uidropdown(gNetRow, ...
+    'Items', {'SLM only (no DMD light)', 'SLM + DMD roi 1', 'SLM + DMD roi 2', 'All SLM-target trials'}, ...
+    'ItemsData', {'none', 'DMD roi 1', 'DMD roi 2', 'all'});
+uibutton(gNetRow, 'Text', 'Network effects', 'ButtonPushedFcn', @(~,~) runNetwork());
+uilabel(gNetRow, 'FontSize', 11, 'WordWrap', 'on', 'Text', ...
+    'Significant non-target responders to each SLM target, split by target group and responder tuning sign.');
 gTunPlots = uigridlayout(gTun, [1 2]);
 axTunSc = uiaxes(gTunPlots);
 axTunMap = uiaxes(gTunPlots);
@@ -391,6 +401,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         cache = struct('key', {}, 'B', {});
         summaryTbl = table();
         tun = [];
+        netRes = [];
         topOrder = [];  popOrder = [];  xy = [];
         fig.Name = ['MSS explorer  -  ' dataDir];
         ddType.Items = [{'All'} types];
@@ -1383,9 +1394,17 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         typ = ddNetType.Value;
         idx = find(strcmp({blocks.type}, typ));
         if isempty(idx), return; end
+        splitMode = ddNetSplit.Value;
+        trialSel = ddNetTrials.Value;
+        nCells = numel(tun.idx);
+        if ~strcmp(splitMode, 'tuning') && (isempty(roi) || numel(roi.cellRoi) ~= nCells)
+            uialert(fig, ['Splitting by DMD ROI needs the DMD ROIs of this day ' ...
+                '(DMDStim.mat, 1xRef.tif and 2xRef.tif in the day folder).'], 'Network effects');
+            return
+        end
         P = readParams();
-        grp = {[], [], [], []};          % pos/pos, pos/neg, neg/pos, neg/neg (target/responder)
-        nTargets = [0 0];  nUsed = 0;  netNotes = {};
+        grpKeys = {};  posE = {};  negE = {};  nTgt = [];  tgtList = {};
+        nUsed = 0;  netNotes = {};
         dlg = uiprogressdlg(fig, 'Title', 'Network effects', 'Cancelable', 'on');
         for ii = 1:numel(idx)
             if dlg.CancelRequested, break; end
@@ -1394,7 +1413,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
             dlg.Message = sprintf('Processing %s (%d of %d)', blocks(bi).name, ii, numel(idx));
             try
                 if bi == curBlock && ~isempty(B), Bk = B; else, Bk = getBlock(bi, false); end
-                if size(Bk.F, 1) ~= numel(tun.idx)
+                if size(Bk.F, 1) ~= nCells
                     netNotes{end+1} = sprintf('%s: cell count differs, skipped', blocks(bi).name); %#ok<AGROW>
                     continue
                 end
@@ -1407,59 +1426,104 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
             ctrl = autoControl(Ck);
             for cc = 1:numel(Ck.labels)
                 tc = Ck.condTarget(cc);
-                if isnan(tc) || ~Ck.condDmdCtrl(cc), continue; end
+                if isnan(tc), continue; end
+                switch trialSel                       % which trials (DMD light) to use
+                    case 'none', useIt = Ck.condDmdCtrl(cc);
+                    case 'all',  useIt = true;
+                    otherwise,   useIt = strcmp(Ck.condDmd{cc}, trialSel);
+                end
+                if ~useIt, continue; end
                 ti = tun.idx(tc);
-                if ~isfinite(ti) || ti == 0, continue; end
+                tKey = '';
+                if ~strcmp(splitMode, 'tuning')           % where the target sits
+                    r0 = roi.cellRoi(tc);
+                    if r0 > 0, tKey = sprintf('target in roi %d', r0); else, tKey = 'target outside ROIs'; end
+                end
+                if ~strcmp(splitMode, 'roi')              % the target's own tuning
+                    if ~isfinite(ti) || ti == 0, continue; end
+                    if ti > 0, sKey = '+ target'; else, sKey = '- target'; end
+                    if isempty(tKey), tKey = sKey; else, tKey = [tKey ', ' sKey]; end
+                end
                 S = contrastStats(Rk, cc, ctrl);
                 rsp = find(S.sig);
-                rsp(rsp == tc) = [];
+                rsp(rsp == tc) = [];                  % the target itself is never a responder
                 ri = tun.idx(rsp);
                 e = S.m(rsp);
-                g0 = 0;  if ti < 0, g0 = 2; end
-                grp{g0 + 1} = [grp{g0 + 1}; e(ri > 0)];
-                grp{g0 + 2} = [grp{g0 + 2}; e(ri < 0)];
-                nTargets((ti < 0) + 1) = nTargets((ti < 0) + 1) + 1;
+                g = find(strcmp(grpKeys, tKey), 1);
+                if isempty(g)
+                    grpKeys{end+1} = tKey;  posE{end+1} = [];  negE{end+1} = [];  %#ok<AGROW>
+                    nTgt(end+1) = 0;  tgtList{end+1} = [];                     %#ok<AGROW>
+                    g = numel(grpKeys);
+                end
+                posE{g} = [posE{g}; e(ri > 0)];
+                negE{g} = [negE{g}; e(ri < 0)];
+                nTgt(g) = nTgt(g) + 1;
+                tgtList{g}(end+1) = tc;
                 nUsed = nUsed + 1;
             end
         end
         delete(dlg);
-
-        mu = cellfun(@(x) mean(x, 'omitnan'), grp);
-        se = cellfun(@(x) std(x, 'omitnan') / sqrt(max(sum(isfinite(x)), 1)), grp);
-        nn = cellfun(@(x) sum(isfinite(x)), grp);
-        pPos = welchP(grp{1}, grp{2});
-        pNeg = welchP(grp{3}, grp{4});
+        if isempty(grpKeys)
+            uialert(fig, sprintf(['No SLM-target conditions matched "%s" in the %s blocks.'], ...
+                ddNetTrials.Items{strcmp(ddNetTrials.ItemsData, trialSel)}, typ), 'Network effects');
+            return
+        end
+        [grpKeys, o] = sort(grpKeys);
+        posE = posE(o);  negE = negE(o);  nTgt = nTgt(o);  tgtList = tgtList(o);
+        nG = numel(grpKeys);
+        stat = @(x) [mean(x, 'omitnan'), std(x, 'omitnan') / sqrt(max(sum(isfinite(x)), 1)), sum(isfinite(x))];
+        sp = cell2mat(cellfun(stat, posE(:), 'UniformOutput', false));
+        sn = cell2mat(cellfun(stat, negE(:), 'UniformOutput', false));
+        pg = cellfun(@welchP, posE, negE);
 
         ax = axNet;
         cla(ax);  hold(ax, 'on');
-        bh = bar(ax, 1:4, mu, 'FaceColor', 'flat');
-        bh.CData = [0.8 0.15 0.15; 0.15 0.35 0.75; 0.8 0.15 0.15; 0.15 0.35 0.75];
-        errorbar(ax, 1:4, mu, se, 'k.', 'LineStyle', 'none');
+        if nG == 1
+            bh = bar(ax, 1, [sp(1, 1) sn(1, 1)], 'grouped');
+        else
+            bh = bar(ax, 1:nG, [sp(:, 1) sn(:, 1)], 'grouped');
+        end
+        bh(1).FaceColor = [0.8 0.15 0.15];  bh(2).FaceColor = [0.15 0.35 0.75];
+        errorbar(ax, bh(1).XEndPoints, sp(:, 1)', sp(:, 2)', 'k.', 'LineStyle', 'none');
+        errorbar(ax, bh(2).XEndPoints, sn(:, 1)', sn(:, 2)', 'k.', 'LineStyle', 'none');
+        yl = ax.YLim;
+        for g = 1:nG
+            text(ax, g, yl(2), sprintf('p = %.3g', pg(g)), 'HorizontalAlignment', 'center', ...
+                'VerticalAlignment', 'top', 'FontSize', 9);
+        end
         hold(ax, 'off');
-        ax.XTick = 1:4;
-        ax.XTickLabel = {sprintf('+ target, + resp (n=%d)', nn(1)), ...
-            sprintf('+ target, - resp (n=%d)', nn(2)), ...
-            sprintf('- target, + resp (n=%d)', nn(3)), ...
-            sprintf('- target, - resp (n=%d)', nn(4))};
+        ax.XTick = 1:nG;
+        ax.XTickLabel = arrayfun(@(g) sprintf('%s (%d tgt; n=%d/%d)', grpKeys{g}, nTgt(g), sp(g, 3), sn(g, 3)), ...
+            1:nG, 'UniformOutput', false);
+        ax.XTickLabelRotation = 20;
+        ax.TickLabelInterpreter = 'none';
         ylabel(ax, 'Responder dF/F (mean \pm SEM)');
-        title(ax, sprintf('%s: responder effects by tuning sign  (p = %.3g | %.3g)', typ, pPos, pNeg), ...
+        legend(ax, bh, {'+ tuned responders', '- tuned responders'}, 'Box', 'off', 'Location', 'best');
+        title(ax, sprintf('%s: responder effects by %s', typ, lower(ddNetSplit.Items{strcmp(ddNetSplit.ItemsData, splitMode)})), ...
             'FontWeight', 'normal', 'Interpreter', 'none');
 
         txt = {sprintf('Blocks: all %s blocks of this day', typ), ...
             sprintf('Tuning A: %s', tun.nameA), sprintf('Tuning B: %s', tun.nameB), ...
             sprintf('Responders: %s, target excluded', testName(P)), ...
-            'Only SLM-target conditions without DMD light.', '', ...
-            sprintf('Targets used: %d (%d prefer A, %d prefer B)', nUsed, nTargets(1), nTargets(2)), '', ...
-            sprintf('%-22s %6s %9s %8s', 'group', 'n', 'mean', 'SEM')};
-        gn = {'+target +resp', '+target -resp', '-target +resp', '-target -resp'};
-        for gi = 1:4
-            txt{end+1} = sprintf('%-22s %6d %9.4f %8.4f', gn{gi}, nn(gi), mu(gi), se(gi)); %#ok<AGROW>
+            sprintf('Trials: %s', ddNetTrials.Items{strcmp(ddNetTrials.ItemsData, trialSel)}), ...
+            sprintf('Target conditions used: %d', nUsed), '', ...
+            sprintf('%-30s %4s %5s %8s %7s %5s %8s %7s %8s', 'target group', 'tgt', 'n+', 'mean+', 'SEM+', ...
+            'n-', 'mean-', 'SEM-', 'p')};
+        for g = 1:nG
+            txt{end+1} = sprintf('%-30s %4d %5d %8.4f %7.4f %5d %8.4f %7.4f %8.3g', grpKeys{g}, nTgt(g), ...
+                sp(g, 3), sp(g, 1), sp(g, 2), sn(g, 3), sn(g, 1), sn(g, 2), pg(g)); %#ok<AGROW>
         end
-        txt = [txt, {'', sprintf('Welch t-test, +resp vs -resp:'), ...
-            sprintf('  + target: p = %.3g', pPos), sprintf('  - target: p = %.3g', pNeg)}];
+        txt = [txt, {'', 'p: Welch t-test, + tuned vs - tuned responders.', ...
+            'tgt = target conditions; a cell targeted in several blocks counts each time.'}];
+        for g = 1:nG
+            txt{end+1} = sprintf('%s: target cells %s', grpKeys{g}, mat2str(unique(tgtList{g}))); %#ok<AGROW>
+        end
         if ~isempty(netNotes), txt = [txt, {'', 'Notes:'}, netNotes]; end
         taNet.Value = txt;
-        setStatus('Network analysis finished.');
+        netRes = struct('groups', {grpKeys}, 'posEffects', {posE}, 'negEffects', {negE}, ...
+            'nTargets', nTgt, 'targets', {tgtList}, 'p', pg, 'split', splitMode, 'trials', trialSel, ...
+            'type', typ, 'test', testName(P), 'tuningA', tun.nameA, 'tuningB', tun.nameB);
+        setStatus('Network analysis finished (results also go to the workspace export).');
     end
 
 %% ================================================================== nested: summary / export
@@ -1594,6 +1658,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         out.tuning          = tun;
         out.dmdRoi          = roi;
         out.anova           = anovaRes;
+        out.network         = netRes;
         assignin('base', 'mss', out);
         setStatus('Results written to the variable "mss" in the base workspace.');
     end
@@ -1883,12 +1948,14 @@ C.labels = C.labels(:)';
 C.idx = newIdx(ic(:));
 C.isCtrl = uc(o);
 C.condDmdCtrl = dmdOff(o)';           % true if the condition has no DMD light
+C.condDmd = repmat({''}, 1, numel(o)); % DMD part of the label ('no DMD', 'DMD roi 1', ...)
 nCond = numel(o);
 C.condSpot = nan(1, nCond);
 C.condTarget = nan(1, nCond);
 C.condTargetXY = nan(nCond, 2);
 for cc = 1:nCond
     tr = find(C.idx == cc, 1);
+    if useDMD, C.condDmd{cc} = char(dmdLab(tr)); end
     k = spot(tr);
     if ~isnan(k)
         C.condSpot(cc) = k;

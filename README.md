@@ -48,7 +48,9 @@ opens any other folder.
   as an A-vs-B scatter and a spatial map. **Network effects** then takes every SLM target
   in the cellseries (or DMDcellseries, no-DMD trials) blocks, finds the significant
   non-target responders, and compares responder dF/F by the sign of the target's and the
-  responders' tuning index (Welch t-test).
+  responders' tuning index (Welch t-test). Targets can instead be split by the DMD ROI
+  they sit in (roi 1 / roi 2 / outside) or by ROI and tuning sign, and the trials can
+  be SLM only, SLM + DMD roi 1, SLM + DMD roi 2, or all.
 
 ### Conventions and defaults
 
