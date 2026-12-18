@@ -43,6 +43,12 @@ opens any other folder.
 - **Top responders**: table of the strongest cells for the chosen stimulation.
 - **Block summary**: target activation and number of responsive cells across all
   blocks of a type; can be saved as CSV.
+- **Tuning**: tuning index `(|A| - |B|) / (|A| + |B|)` from each cell's mean dF/F in
+  two block/condition pairs (e.g. short vs long whisker puff, DMD roi 1 vs roi 2), shown
+  as an A-vs-B scatter and a spatial map. **Network effects** then takes every SLM target
+  in the cellseries (or DMDcellseries, no-DMD trials) blocks, finds the significant
+  non-target responders, and compares responder dF/F by the sign of the target's and the
+  responders' tuning index (Welch t-test).
 
 ### Conventions and defaults
 
@@ -58,6 +64,17 @@ opens any other folder.
   blanked pre-onset frames; the response window (1 s) starts after the blanked
   post-onset frames.
 - Frame rate defaults to 30 Hz (not stored in the data files); adjust it in the GUI.
-- Statistics: Welch's t-test across trials against the control condition.
+- dF/F denominator: block median F0 (default) or each trial's own pre-onset baseline.
+- Cells whose mean `F - r*Fneu` is negative are excluded by default (shown as grey x).
+- Statistics (choose in the panel): Welch's t-test vs the control condition, or a
+  Wilcoxon signed-rank test of each trial vs its own baseline; optional
+  Benjamini-Hochberg FDR correction across cells; adjustable alpha. Implemented in base
+  MATLAB and checked against scipy.
 
 Data files are not stored in this repository (see `.gitignore`).
+
+## Credits
+
+The per-trial baseline dF/F, signed-rank + FDR statistics, negative-F cell exclusion,
+tuning index and network analysis follow Darnel's earlier analysis scripts
+(`MSSload.m`, `MSSplots.m`, `get_responsestats3.m`, `stimtrigresponse_allcells.m`).

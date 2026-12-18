@@ -39,8 +39,21 @@ function MSS_Day1_Explorer(dataDir)
 %   pre-onset frames and the response window starts right after the blanked
 %   post-onset frames.
 %
-%   Comparisons with the control condition use Welch's t-test across trials;
+%   dF/F denominator: the block median F0 (default) or each trial's own pre-onset
+%   baseline ("per trial", as in stimtrigresponse_allcells).
+%   Cells whose mean F - r*Fneu is negative can be excluded (on by default).
+%
+%   Significance test (selected in the panel):
+%     * Welch t-test of the trial responses vs the control condition, or
+%     * Wilcoxon signed-rank test of each trial's response vs its own pre-onset
+%       baseline (as in get_responsestats3), normal approximation with tie correction.
+%   p-values can be FDR-corrected across cells (Benjamini-Hochberg), per condition.
 %   z = (mean - control mean) / control SD.
+%
+%   Tuning tab: tuning index = (|A| - |B|) / (|A| + |B|) from the mean dF/F of each cell
+%   in two block/condition pairs (e.g. short vs long whisker puff, DMD roi 1 vs roi 2),
+%   and the "network" analysis: effects of significant non-target responders to each
+%   SLM target, grouped by the sign of the target's and the responders' tuning index.
 %
 %   Tabs
 %     Response map    spatial map of the selected metric for one condition; click a cell
@@ -80,12 +93,13 @@ curBlock   = 0;
 selCell    = 1;
 cache      = struct('key', {}, 'B', {});
 summaryTbl = table();
+tun        = [];                   % tuning index results (Tuning tab)
 topOrder   = [];
 popOrder   = [];
 xy         = [];
 fov        = 512;
 metricNames = {'Mean dF/F (response window)', 'dF/F minus control', ...
-    'z-score vs control', 'Signed -log10(p) vs control'};
+    'z-score vs control', 'Signed -log10(p) (selected test)'};
 
 %% ------------------------------------------------------------------ layout
 fig = uifigure('Name', ['MSS explorer  -  ' dataDir], 'Position', [30 40 1580 930]);
@@ -121,6 +135,18 @@ efBlankPre.Tooltip = 'Frames set to NaN just before the onset frame; the baselin
 efResp = addField('Response window (s)',     numField(1,   [0.03 60]));
 efPre  = addField('Trace: time before (s)',  numField(2,   [0.03 60]));
 efPost = addField('Trace: time after (s)',   numField(4,   [0.03 120]));
+ddNorm = addField('dF/F denominator', uidropdown(ctl, ...
+    'Items', {'Block median F0', 'Pre-onset baseline (per trial)'}, ...
+    'ItemsData', {'median', 'trial'}, 'ValueChangedFcn', @(~,~) recompute(false)));
+cbNeg = addWide(uicheckbox(ctl, 'Text', 'Exclude cells with mean F - r*Fneu < 0', ...
+    'Value', true, 'ValueChangedFcn', @(~,~) recompute(false)));
+ddTest = addField('Significance test', uidropdown(ctl, ...
+    'Items', {'Welch t-test vs control', 'Signed-rank vs own baseline'}, ...
+    'ItemsData', {'welch', 'signrank'}, 'ValueChangedFcn', @(~,~) recompute(false)));
+efAlpha = addField('Alpha', uieditfield(ctl, 'numeric', 'Value', 0.05, 'Limits', [1e-6 0.5], ...
+    'ValueChangedFcn', @(~,~) recompute(false)));
+cbFDR = addWide(uicheckbox(ctl, 'Text', 'FDR-correct p across cells (Benjamini-Hochberg)', ...
+    'Value', false, 'ValueChangedFcn', @(~,~) recompute(false)));
 ddGroup = addField('Group trials by', uidropdown(ctl, ...
     'Items', {'SLM + DMD', 'SLM pattern only', 'DMD pattern only'}, ...
     'ValueChangedFcn', @(~,~) recompute(false)));
@@ -137,7 +163,7 @@ efCmax   = addField('Color limit (0 = auto)', uieditfield(ctl, 'numeric', 'Value
     'Limits', [0 Inf], 'ValueChangedFcn', @(~,~) redraw()));
 spTop    = addField('Label top N cells', uispinner(ctl, 'Value', 5, 'Limits', [0 50], ...
     'RoundFractionalValues', 'on', 'ValueChangedFcn', @(~,~) redraw()));
-cbSig    = addWide(uicheckbox(ctl, 'Text', 'Grey out cells with p >= 0.05 vs control', ...
+cbSig    = addWide(uicheckbox(ctl, 'Text', 'Grey out non-significant cells (selected test)', ...
     'Value', false, 'ValueChangedFcn', @(~,~) redraw()));
 cbTgts   = addWide(uicheckbox(ctl, 'Text', 'Mark all SLM target cells of this block', ...
     'Value', true, 'ValueChangedFcn', @(~,~) redraw()));
@@ -201,8 +227,46 @@ uilabel(gSumBtn, 'WordWrap', 'on', 'FontSize', 11, 'Text', ...
 tblSum = uitable(gSum);
 axSum = uiaxes(gSum);
 
+tabTun = uitab(tabs, 'Title', 'Tuning');
+gTun = uigridlayout(tabTun, [4 1]);
+gTun.RowHeight = {26, 26, '1x', '1x'};
+ddTunBlk = gobjects(1, 2);  ddTunCond = gobjects(1, 2);
+for kAB = 1:2
+    gRow = uigridlayout(gTun, [1 6]);
+    gRow.Padding = [0 0 0 0];
+    gRow.ColumnWidth = {70, 190, 65, '1x', 190, '1x'};
+    uilabel(gRow, 'Text', sprintf('Effect %s:', char('A' + kAB - 1)), 'FontWeight', 'bold');
+    ddTunBlk(kAB) = uidropdown(gRow, 'Items', {'-'}, ...
+        'ValueChangedFcn', @(s,~) tunBlockChanged(s));
+    uilabel(gRow, 'Text', 'condition');
+    ddTunCond(kAB) = uidropdown(gRow, 'Items', {'-'});
+    if kAB == 1
+        uibutton(gRow, 'Text', 'Compute tuning index', 'ButtonPushedFcn', @(~,~) computeTuning());
+        uilabel(gRow, 'FontSize', 11, 'WordWrap', 'on', 'Text', ...
+            'index = (|A| - |B|) / (|A| + |B|) of each cell''s mean dF/F (+1: prefers A, -1: prefers B)');
+    else
+        gNetCtl = uigridlayout(gRow, [1 2]);
+        gNetCtl.Padding = [0 0 0 0];  gNetCtl.ColumnWidth = {100, '1x'};
+        ddNetType = uidropdown(gNetCtl, 'Items', {'cellseries'});
+        uibutton(gNetCtl, 'Text', 'Network effects', 'ButtonPushedFcn', @(~,~) runNetwork());
+        uilabel(gRow, 'FontSize', 11, 'WordWrap', 'on', 'Text', ...
+            'Effects of significant non-target responders to each SLM target (no-DMD trials), split by tuning sign.');
+    end
+end
+gTunPlots = uigridlayout(gTun, [1 2]);
+axTunSc = uiaxes(gTunPlots);
+axTunMap = uiaxes(gTunPlots);
+disableDefaultInteractivity(axTunSc);
+disableDefaultInteractivity(axTunMap);
+gNet = uigridlayout(gTun, [1 2]);
+gNet.ColumnWidth = {'1x', 380};
+axNet = uiaxes(gNet);
+taNet = uitextarea(gNet, 'Editable', 'off', 'FontName', 'Consolas', 'FontSize', 11, ...
+    'Value', {'Compute a tuning index, then press "Network effects".'});
+
 populateDayList();
 populateBlockList();
+populateTuningLists();
 setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks), dataDir));
 
 %% ================================================================== nested: layout helpers
@@ -281,6 +345,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         curBlock = 0;  selCell = 1;
         cache = struct('key', {}, 'B', {});
         summaryTbl = table();
+        tun = [];
         topOrder = [];  popOrder = [];  xy = [];
         fig.Name = ['MSS explorer  -  ' dataDir];
         ddType.Items = [{'All'} types];
@@ -291,12 +356,13 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         clearDisplays();
         populateDayList();
         populateBlockList();
+        populateTuningLists();
         setStatus(sprintf('Switched to %s: %d blocks found. Select one to load it.', ...
             dataDir, numel(blocks)));
     end
 
     function clearDisplays()
-        for ax = [axMap axTrace axRaster axPop axTgt axDist axSum]
+        for ax = [axMap axTrace axRaster axPop axTgt axDist axSum axTunSc axTunMap axNet]
             legend(ax, 'off');
             colorbar(ax, 'off');
             cla(ax);
@@ -305,6 +371,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         delete(pnlAll.Children);
         tblTop.Data = table();  lblTop.Text = '';
         tblSum.Data = table();
+        taNet.Value = {'Compute a tuning index, then press "Network effects".'};
     end
 
     function populateBlockList()
@@ -360,7 +427,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         Bk = loadBlockData(dataDir, blocks(bi));
         if useCache
             cache(end+1) = struct('key', key, 'B', Bk);
-            if numel(cache) > 2, cache(1) = []; end
+            if numel(cache) > 3, cache(1) = []; end
         end
     end
 
@@ -370,6 +437,11 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         P.base = efBase.Value;
         P.skip = round(efSkip.Value);
         P.blankPre = round(efBlankPre.Value);
+        P.norm = ddNorm.Value;
+        P.excludeNeg = cbNeg.Value;
+        P.test = ddTest.Value;
+        P.alpha = efAlpha.Value;
+        P.fdr = cbFDR.Value;
         P.resp = efResp.Value;
         P.pre  = efPre.Value;
         P.post = efPost.Value;
@@ -423,7 +495,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
             case metricNames{1}, v = S.m;
             case metricNames{2}, v = S.d;
             case metricNames{3}, v = S.z;
-            otherwise,           v = -log10(max(S.p, 1e-300)) .* sign(S.d);
+            otherwise,           v = -log10(max(S.p, 1e-300)) .* sign(S.eff);
         end
     end
 
@@ -442,6 +514,7 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
     end
 
     function redrawTabs()
+        if tabs.SelectedTab == tabTun, drawTuning(); return; end
         if isempty(R), return; end
         sel = tabs.SelectedTab;
         if sel == tabAll
@@ -452,6 +525,8 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
             drawTargets();
         elseif sel == tabTop
             fillTop();
+        elseif sel == tabTun
+            drawTuning();
         end
     end
 
@@ -468,11 +543,15 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         else
             sz = 14 + 50 * min(abs(v) / lim, 1);
             sz(~isfinite(sz)) = 10;
-            show = true(size(v));
+            show = isfinite(v) & ~R.bad;
+            if any(R.bad)
+                scatter(ax, xy(R.bad, 1), xy(R.bad, 2), 14, [0.6 0.6 0.6], 'x');
+            end
             if cbSig.Value
-                show = S.p < 0.05;
-                if any(~show)
-                    scatter(ax, xy(~show, 1), xy(~show, 2), 10, [0.82 0.82 0.82], 'filled');
+                ns = show & ~S.sig;
+                show = show & S.sig;
+                if any(ns)
+                    scatter(ax, xy(ns, 1), xy(ns, 2), 10, [0.82 0.82 0.82], 'filled');
                 end
             end
             if any(show)
@@ -547,7 +626,8 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         for j = 1:numel(trials)
             o = B.onsets(trials(j));
             b = mean(f(o - R.bp - R.nB : o - R.bp - 1));
-            X(j, :) = (f(o + R.rel) - b) / R.F0(k);
+            if strcmp(R.P.norm, 'trial'), dn = max(b, 1); else, dn = R.F0(k); end
+            X(j, :) = (f(o + R.rel) - b) / dn;
         end
         X(:, R.blank) = NaN;
     end
@@ -624,6 +704,9 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         if ismember(k, R.allTargets), tgtTxt = '  [SLM target in this block]'; end
         lblCell.Text = sprintf('Cell %d at (%.0f, %.0f)%s\ndF/F %.3f | minus ctrl %.3f | z %.2f | p %.2g', ...
             k, xy(k, 1), xy(k, 2), tgtTxt, S.m(k), S.d(k), S.z(k), S.p(k));
+        if R.bad(k)
+            lblCell.Text = [lblCell.Text '  [EXCLUDED: mean F - r*Fneu < 0]'];
+        end
     end
 
     function drawAll()
@@ -807,9 +890,9 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
             dist = hypot(xy(o, 1) - xy(tc, 1), xy(o, 2) - xy(tc, 2));
         end
         T = table((1:numel(o))', o, round(xy(o, 1)), round(xy(o, 2)), round(S.m(o), 3), ...
-            round(S.d(o), 3), round(S.z(o), 2), S.p(o), round(dist, 1), ismember(o, R.allTargets), ...
+            round(S.d(o), 3), round(S.z(o), 2), S.p(o), S.sig(o), round(dist, 1), ismember(o, R.allTargets), ...
             'VariableNames', {'Rank', 'Cell', 'X', 'Y', 'dFF', 'dFF_minus_ctrl', 'z', 'p', ...
-            'DistToTarget_px', 'IsSLMTarget'});
+            'Significant', 'DistToTarget_px', 'IsSLMTarget'});
         tblTop.Data = T;
         topOrder = o;
         lblTop.Text = sprintf('Top %d cells for "%s", ranked by %s (control: %s). Click a row to select the cell.', ...
@@ -820,6 +903,235 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         if isempty(evt.Indices), return; end
         r = evt.Indices(1, 1);
         if r <= numel(topOrder), setCell(topOrder(r)); end
+    end
+
+%% ================================================================== nested: tuning
+    function populateTuningLists()
+        names = {blocks.name};
+        for kk = 1:2
+            ddTunBlk(kk).Items = names;
+            ddTunBlk(kk).ItemsData = 1:numel(blocks);
+        end
+        % default: the first two puff blocks (e.g. short vs long whisker), else blocks 1 and 2
+        cand = find(strcmp({blocks.type}, 'puff'));
+        if numel(cand) < 2, cand = 1:min(2, numel(blocks)); end
+        ddTunBlk(1).Value = cand(1);
+        ddTunBlk(2).Value = cand(min(2, numel(cand)));
+        tunBlockChanged(ddTunBlk(1));
+        tunBlockChanged(ddTunBlk(2));
+        netTypes = intersect({'cellseries', 'DMDcellseries'}, unique({blocks.type}), 'stable');
+        if isempty(netTypes), netTypes = {'(no cellseries blocks)'}; end
+        ddNetType.Items = netTypes;
+    end
+
+    function tunBlockChanged(src)
+        bi = src.Value;
+        kk = find(ddTunBlk == src, 1);
+        try
+            Bs = loadStimInfo(dataDir, blocks(bi));
+            Cs = buildConditions(Bs, ddGroup.Value, blocks(bi).type);
+        catch err
+            ddTunCond(kk).Items = {'(could not read block)'};
+            setStatus(err.message);
+            return
+        end
+        labs = Cs.labels;
+        ddTunCond(kk).Items = labs;
+        nonCtrl = find(~Cs.isCtrl, 1);
+        if isempty(nonCtrl), nonCtrl = 1; end
+        ddTunCond(kk).Value = labs{nonCtrl};
+    end
+
+    function [e, name] = tuningEffect(kk)
+        bi = ddTunBlk(kk).Value;
+        lab = ddTunCond(kk).Value;
+        if bi == curBlock && ~isempty(B), Bk = B; else, Bk = getBlock(bi, true); end
+        Ck = buildConditions(Bk, ddGroup.Value, blocks(bi).type);
+        cc = find(strcmp(Ck.labels, lab), 1);
+        if isempty(cc)
+            error('MSS:tuning', 'Condition "%s" not found in %s.', lab, blocks(bi).name);
+        end
+        Rk = computeResponses(Bk, Ck, readParams());
+        e = Rk.M(:, cc);
+        name = sprintf('%s | %s', blocks(bi).name, lab);
+    end
+
+    function computeTuning()
+        dlg = uiprogressdlg(fig, 'Title', 'Tuning index', 'Indeterminate', 'on', ...
+            'Message', 'Computing responses for A and B ...');
+        cleanupObj = onCleanup(@() delete(dlg));
+        try
+            [eA, nameA] = tuningEffect(1);
+            [eB, nameB] = tuningEffect(2);
+        catch err
+            uialert(fig, err.message, 'Tuning index');
+            return
+        end
+        if numel(eA) ~= numel(eB)
+            uialert(fig, 'Blocks A and B have different numbers of cells.', 'Tuning index');
+            return
+        end
+        if isempty(xy) || size(xy, 1) ~= numel(eA)
+            xy = cellPositions(cellLoc, numel(eA));
+            fov = max(512, ceil(max(xy(:))));
+        end
+        ti = (abs(eA) - abs(eB)) ./ (abs(eA) + abs(eB));
+        tun = struct('idx', ti, 'eA', eA, 'eB', eB, 'nameA', nameA, 'nameB', nameB, ...
+            'params', readParams());
+        drawTuning();
+        setStatus(sprintf('Tuning index computed for %d cells (%d prefer A, %d prefer B).', ...
+            sum(isfinite(ti)), sum(ti > 0), sum(ti < 0)));
+        clear cleanupObj
+    end
+
+    function drawTuning()
+        if isempty(tun), return; end
+        ax = axTunSc;
+        cla(ax);  hold(ax, 'on');
+        okc = isfinite(tun.idx);
+        scatter(ax, tun.eA(okc), tun.eB(okc), 22, tun.idx(okc), 'filled', ...
+            'MarkerEdgeColor', [0.2 0.2 0.2], 'LineWidth', 0.3);
+        lims = [min([tun.eA(okc); tun.eB(okc); 0]), max([tun.eA(okc); tun.eB(okc); 0.1])];
+        plot(ax, lims, lims, 'k:');
+        if selCell <= numel(tun.idx)
+            plot(ax, tun.eA(selCell), tun.eB(selCell), 'o', 'MarkerSize', 13, ...
+                'Color', 'k', 'LineWidth', 1.5);
+        end
+        hold(ax, 'off');
+        colormap(ax, bwr(256));  ax.CLim = [-1 1];
+        cbar = colorbar(ax);  cbar.Label.String = 'Tuning index';
+        ax.XLim = lims;  ax.YLim = lims;  ax.DataAspectRatio = [1 1 1];
+        xlabel(ax, ['A: ' tun.nameA ' (dF/F)'], 'Interpreter', 'none');
+        ylabel(ax, ['B: ' tun.nameB ' (dF/F)'], 'Interpreter', 'none');
+        title(ax, 'Cell tuning (click a cell to select it)', 'FontWeight', 'normal');
+        set(ax.Children, 'HitTest', 'off');
+        ax.ButtonDownFcn = @tunClick;
+
+        ax = axTunMap;
+        cla(ax);  hold(ax, 'on');
+        if any(~okc)
+            scatter(ax, xy(~okc, 1), xy(~okc, 2), 12, [0.6 0.6 0.6], 'x');
+        end
+        scatter(ax, xy(okc, 1), xy(okc, 2), 24, tun.idx(okc), 'filled', ...
+            'MarkerEdgeColor', [0.3 0.3 0.3], 'LineWidth', 0.3);
+        plot(ax, xy(selCell, 1), xy(selCell, 2), 'o', 'MarkerSize', 14, 'Color', 'k', 'LineWidth', 1.5);
+        hold(ax, 'off');
+        colormap(ax, bwr(256));  ax.CLim = [-1 1];
+        cbar = colorbar(ax);  cbar.Label.String = 'Tuning index';
+        ax.YDir = 'reverse';  ax.DataAspectRatio = [1 1 1];
+        ax.XLim = [0 fov];  ax.YLim = [0 fov];
+        title(ax, 'Tuning index map (red: prefers A, blue: prefers B)', 'FontWeight', 'normal');
+        set(ax.Children, 'HitTest', 'off');
+        ax.ButtonDownFcn = @tunMapClick;
+    end
+
+    function tunClick(~, ~)
+        cp = axTunSc.CurrentPoint(1, 1:2);
+        dd = hypot(tun.eA - cp(1), tun.eB - cp(2));
+        dd(~isfinite(dd)) = Inf;
+        [~, k] = min(dd);
+        selectFromTuning(k);
+    end
+
+    function tunMapClick(~, ~)
+        cp = axTunMap.CurrentPoint(1, 1:2);
+        [~, k] = min(hypot(xy(:, 1) - cp(1), xy(:, 2) - cp(2)));
+        selectFromTuning(k);
+    end
+
+    function selectFromTuning(k)
+        selCell = k;
+        if ~isempty(R) && k <= size(B.F, 1), setCell(k); end
+        drawTuning();
+        setStatus(sprintf('Selected cell %d: tuning index %.2f (A %.3f, B %.3f).', ...
+            k, tun.idx(k), tun.eA(k), tun.eB(k)));
+    end
+
+    function runNetwork()
+        if isempty(tun)
+            uialert(fig, 'Compute a tuning index first.', 'Network effects');
+            return
+        end
+        typ = ddNetType.Value;
+        idx = find(strcmp({blocks.type}, typ));
+        if isempty(idx), return; end
+        P = readParams();
+        grp = {[], [], [], []};          % pos/pos, pos/neg, neg/pos, neg/neg (target/responder)
+        nTargets = [0 0];  nUsed = 0;  netNotes = {};
+        dlg = uiprogressdlg(fig, 'Title', 'Network effects', 'Cancelable', 'on');
+        for ii = 1:numel(idx)
+            if dlg.CancelRequested, break; end
+            bi = idx(ii);
+            dlg.Value = (ii - 1) / numel(idx);
+            dlg.Message = sprintf('Processing %s (%d of %d)', blocks(bi).name, ii, numel(idx));
+            try
+                if bi == curBlock && ~isempty(B), Bk = B; else, Bk = getBlock(bi, false); end
+                if size(Bk.F, 1) ~= numel(tun.idx)
+                    netNotes{end+1} = sprintf('%s: cell count differs, skipped', blocks(bi).name); %#ok<AGROW>
+                    continue
+                end
+                Ck = buildConditions(Bk, 'SLM + DMD', typ);
+                Rk = computeResponses(Bk, Ck, P);
+            catch err
+                netNotes{end+1} = sprintf('%s: %s', blocks(bi).name, err.message); %#ok<AGROW>
+                continue
+            end
+            ctrl = autoControl(Ck);
+            for cc = 1:numel(Ck.labels)
+                tc = Ck.condTarget(cc);
+                if isnan(tc) || ~Ck.condDmdCtrl(cc), continue; end
+                ti = tun.idx(tc);
+                if ~isfinite(ti) || ti == 0, continue; end
+                S = contrastStats(Rk, cc, ctrl);
+                rsp = find(S.sig);
+                rsp(rsp == tc) = [];
+                ri = tun.idx(rsp);
+                e = S.m(rsp);
+                g0 = 0;  if ti < 0, g0 = 2; end
+                grp{g0 + 1} = [grp{g0 + 1}; e(ri > 0)];
+                grp{g0 + 2} = [grp{g0 + 2}; e(ri < 0)];
+                nTargets((ti < 0) + 1) = nTargets((ti < 0) + 1) + 1;
+                nUsed = nUsed + 1;
+            end
+        end
+        delete(dlg);
+
+        mu = cellfun(@(x) mean(x, 'omitnan'), grp);
+        se = cellfun(@(x) std(x, 'omitnan') / sqrt(max(sum(isfinite(x)), 1)), grp);
+        nn = cellfun(@(x) sum(isfinite(x)), grp);
+        pPos = welchP(grp{1}, grp{2});
+        pNeg = welchP(grp{3}, grp{4});
+
+        ax = axNet;
+        cla(ax);  hold(ax, 'on');
+        bh = bar(ax, 1:4, mu, 'FaceColor', 'flat');
+        bh.CData = [0.8 0.15 0.15; 0.15 0.35 0.75; 0.8 0.15 0.15; 0.15 0.35 0.75];
+        errorbar(ax, 1:4, mu, se, 'k.', 'LineStyle', 'none');
+        hold(ax, 'off');
+        ax.XTick = 1:4;
+        ax.XTickLabel = {sprintf('+ target, + resp (n=%d)', nn(1)), ...
+            sprintf('+ target, - resp (n=%d)', nn(2)), ...
+            sprintf('- target, + resp (n=%d)', nn(3)), ...
+            sprintf('- target, - resp (n=%d)', nn(4))};
+        ylabel(ax, 'Responder dF/F (mean \pm SEM)');
+        title(ax, sprintf('%s: responder effects by tuning sign  (p = %.3g | %.3g)', typ, pPos, pNeg), ...
+            'FontWeight', 'normal', 'Interpreter', 'none');
+
+        txt = {sprintf('Blocks: all %s blocks of this day', typ), ...
+            sprintf('Tuning A: %s', tun.nameA), sprintf('Tuning B: %s', tun.nameB), ...
+            sprintf('Responders: %s, target excluded', testName(P)), ...
+            'Only SLM-target conditions without DMD light.', '', ...
+            sprintf('Targets used: %d (%d prefer A, %d prefer B)', nUsed, nTargets(1), nTargets(2)), '', ...
+            sprintf('%-22s %6s %9s %8s', 'group', 'n', 'mean', 'SEM')};
+        gn = {'+target +resp', '+target -resp', '-target +resp', '-target -resp'};
+        for gi = 1:4
+            txt{end+1} = sprintf('%-22s %6d %9.4f %8.4f', gn{gi}, nn(gi), mu(gi), se(gi)); %#ok<AGROW>
+        end
+        txt = [txt, {'', sprintf('Welch t-test, +resp vs -resp:'), ...
+            sprintf('  + target: p = %.3g', pPos), sprintf('  - target: p = %.3g', pNeg)}];
+        if ~isempty(netNotes), txt = [txt, {'', 'Notes:'}, netNotes]; end
+        taNet.Value = txt;
+        setStatus('Network analysis finished.');
     end
 
 %% ================================================================== nested: summary / export
@@ -854,8 +1166,8 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
             for c2 = 1:numel(Ck.labels)
                 if c2 == ctrl, continue; end
                 S = contrastStats(Rk, c2, ctrl);
-                nUp = sum(S.p < 0.05 & S.d > 0);
-                nDn = sum(S.p < 0.05 & S.d < 0);
+                nUp = sum(S.sig & S.eff > 0);
+                nDn = sum(S.sig & S.eff < 0);
                 dd = S.d;  dd(~isfinite(dd)) = -Inf;
                 [~, top] = max(dd);
                 tc = Ck.condTarget(c2);
@@ -889,18 +1201,18 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
             lbl = cellstr(string(summaryTbl.Block(hasT)) + " | " + ...
                 string(summaryTbl.Condition(hasT)));
             ylab = 'Target dF/F minus control';
-            ttl = 'Activation of each SLM target (red: p < 0.05 and positive)';
+            ttl = sprintf('Activation of each SLM target (red: significant and positive, %s)', testName(P));
         else
             y = summaryTbl.nSigUp;
             p = zeros(size(y));
             lbl = cellstr(string(summaryTbl.Block) + " | " + string(summaryTbl.Condition));
-            ylab = '# cells significantly excited (p < 0.05)';
+            ylab = sprintf('# cells significantly excited (%s)', testName(P));
             ttl = 'Number of responsive cells per condition';
             y(isnan(y)) = 0;
         end
         bh = bar(axSum, y, 'FaceColor', 'flat');
         cd = repmat([0.7 0.7 0.7], numel(y), 1);
-        sig = p < 0.05 & y > 0;
+        if any(hasT), sig = p < P.alpha & y > 0; else, sig = false(size(y)); end
         cd(sig, :) = repmat([0.8 0.15 0.15], sum(sig), 1);
         bh.CData = cd;
         axSum.XTick = 1:numel(y);
@@ -950,6 +1262,8 @@ setStatus(sprintf('%d blocks found in %s. Select one to load it.', numel(blocks)
         out.dmdPattern      = B.dmd;
         out.stim            = B.stim;
         out.summary         = summaryTbl;
+        out.excludedCells   = find(R.bad);
+        out.tuning          = tun;
         assignin('base', 'mss', out);
         setStatus('Results written to the variable "mss" in the base workspace.');
     end
@@ -1056,12 +1370,21 @@ end
 function Bk = loadBlockData(dataDir, blk)
 d = load(fullfile(dataDir, [blk.base '.mat']), 'F', 'Fneu');
 if ~isfield(d, 'F'), error('MSS:noF', '%s.mat has no variable F.', blk.base); end
+Bk = loadStimInfo(dataDir, blk);
 Bk.F = single(d.F);
 if isfield(d, 'Fneu') && isequal(size(d.Fneu), size(d.F))
     Bk.Fneu = single(d.Fneu);
 else
     Bk.Fneu = zeros(size(Bk.F), 'single');
 end
+if any(Bk.onsets > size(Bk.F, 2))
+    warning('MSS:onsets', '%s: some onsets lie beyond the recording; those trials are skipped.', blk.base);
+end
+end
+
+function Bk = loadStimInfo(dataDir, blk)
+% Trial and target information only (no fluorescence).
+Bk = struct();
 s = load(fullfile(dataDir, [blk.base '_StimTimes.mat']));
 fn = fieldnames(s);
 st = s.(fn{1});
@@ -1087,9 +1410,6 @@ if exist(f, 'file')
     if isfield(s, 'pattern_coordinates'), Bk.stim.xy   = double(s.pattern_coordinates); end
     if isfield(s, 'spot_distance'),       Bk.stim.dist = double(s.spot_distance(:)); end
     if isfield(s, 'flagged_cells'),       Bk.stim.flag = double(s.flagged_cells(:)); end
-end
-if any(Bk.onsets > size(Bk.F, 2))
-    warning('MSS:onsets', '%s: some onsets lie beyond the recording; those trials are skipped.', blk.base);
 end
 end
 
@@ -1157,6 +1477,7 @@ if ~useSLM, spot(:) = NaN; end
 
 [u, ~, ic] = unique(lab);
 uc = accumarray(ic(:), double(isCtrl(:)), [numel(u) 1], @min) == 1;
+dmdOff = accumarray(ic(:), double(~useDMD | dmdCtrl(:)), [numel(u) 1], @min) == 1;
 o = [find(uc); find(~uc)];                 % control conditions first
 newIdx = zeros(numel(u), 1);
 newIdx(o) = 1:numel(o);
@@ -1164,6 +1485,7 @@ C.labels = cellstr(u(o));
 C.labels = C.labels(:)';
 C.idx = newIdx(ic(:));
 C.isCtrl = uc(o);
+C.condDmdCtrl = dmdOff(o)';           % true if the condition has no DMD light
 nCond = numel(o);
 C.condSpot = nan(1, nCond);
 C.condTarget = nan(1, nCond);
@@ -1245,6 +1567,11 @@ F0(~(F0 >= 1)) = 1;
 nB = max(1, round(P.base * P.fs));
 nR = max(1, round(P.resp * P.fs));
 sk = max(0, round(P.skip));
+perTrial = isfield(P, 'norm') && strcmp(P.norm, 'trial');
+bad = false(nC, 1);
+if isfield(P, 'excludeNeg') && P.excludeNeg
+    bad = mean(Fc, 2) < 0;           % neuropil larger than the cell signal
+end
 bp = 0;
 if isfield(P, 'blankPre'), bp = max(0, round(P.blankPre)); end
 nPre = max(1, round(P.pre * P.fs));
@@ -1262,14 +1589,17 @@ for i = find(ok)'
     o = on(i);
     b = double(mean(Fc(:, o - bp - nB : o - bp - 1), 2));
     r = double(mean(Fc(:, o + sk : o + sk + nR - 1), 2));
-    resp(:, i) = (r - b) ./ F0;
+    if perTrial, dn = max(b, 1); else, dn = F0; end
+    resp(:, i) = (r - b) ./ dn;
     cc = C.idx(i);
-    sumTr(:, :, cc) = sumTr(:, :, cc) + (double(Fc(:, o + rel)) - b) ./ F0;
+    sumTr(:, :, cc) = sumTr(:, :, cc) + (double(Fc(:, o + rel)) - b) ./ dn;
     cnt(cc) = cnt(cc) + 1;
 end
 avgTr = sumTr ./ reshape(max(cnt, 1), 1, 1, []);
 avgTr(:, :, cnt == 0) = NaN;
 avgTr(:, blank, :) = NaN;
+resp(bad, :) = NaN;
+avgTr(bad, :, :) = NaN;
 M = nan(nC, nCond);  SD = nan(nC, nCond);  N = zeros(1, nCond);
 condTrials = cell(1, nCond);
 for cc = 1:nCond
@@ -1281,8 +1611,19 @@ for cc = 1:nCond
         SD(:, cc) = std(resp(:, tr), 0, 2, 'omitnan');
     end
 end
+pSR = nan(nC, nCond);
+if isfield(P, 'test') && strcmp(P.test, 'signrank')
+    for cc = 1:nCond
+        tr = condTrials{cc};
+        for k = find(~bad)'
+            pSR(k, cc) = signrankP(resp(k, tr));
+        end
+    end
+end
 R.P = P;
 R.F0 = F0;
+R.bad = bad;
+R.pSR = pSR;
 R.nB = nB;  R.nR = nR;  R.bp = bp;
 R.blank = blank;
 R.rel = rel;
@@ -1312,9 +1653,89 @@ else
     df = repmat(n1 - 1, size(m1));
     S.z = m1 ./ s1;
 end
-S.p = nan(size(t));
+pW = nan(size(t));
 okp = isfinite(t) & df > 0;
-S.p(okp) = betainc(df(okp) ./ (df(okp) + t(okp).^2), df(okp) / 2, 0.5);
+pW(okp) = betainc(df(okp) ./ (df(okp) + t(okp).^2), df(okp) / 2, 0.5);
+P = R.P;
+if isfield(P, 'test') && strcmp(P.test, 'signrank')
+    S.p = R.pSR(:, c);          % each trial's response vs its own baseline
+    S.eff = S.m;
+else
+    S.p = pW;                   % vs control (or vs zero without control)
+    S.eff = S.d;
+end
+if isfield(P, 'fdr') && P.fdr
+    S.p = bhfdr(S.p);
+end
+alpha = 0.05;
+if isfield(P, 'alpha'), alpha = P.alpha; end
+S.sig = S.p < alpha;
+S.sig(R.bad) = false;
+end
+
+function s = testName(P)
+if isfield(P, 'test') && strcmp(P.test, 'signrank')
+    s = 'signed-rank vs baseline';
+else
+    s = 'Welch t vs control';
+end
+if isfield(P, 'fdr') && P.fdr, s = [s ', BH-FDR']; end
+s = sprintf('%s, alpha %g', s, P.alpha);
+end
+
+function p = signrankP(x)
+% Two-sided Wilcoxon signed-rank test of x against 0 (zeros dropped),
+% normal approximation with tie and continuity correction.
+x = x(isfinite(x));
+x = x(x ~= 0);
+x = x(:)';
+n = numel(x);
+if n < 2, p = NaN; return; end
+[a, ord] = sort(abs(x));
+r = 1:n;
+if any(diff(a) == 0)                 % average ranks of ties
+    i = 1;
+    while i <= n
+        j = i;
+        while j < n && a(j + 1) == a(i), j = j + 1; end
+        r(i:j) = (i + j) / 2;
+        i = j + 1;
+    end
+end
+ranks = zeros(1, n);
+ranks(ord) = r;
+W = sum(ranks(x > 0));
+mu = n * (n + 1) / 4;
+[~, ~, g] = unique(a);
+tc = accumarray(g(:), 1);
+sd = sqrt(n * (n + 1) * (2 * n + 1) / 24 - sum(tc.^3 - tc) / 48);
+if sd == 0, p = 1; return; end
+z = (W - mu - 0.5 * sign(W - mu)) / sd;
+p = min(1, erfc(abs(z) / sqrt(2)));
+end
+
+function q = bhfdr(p)
+% Benjamini-Hochberg adjusted p-values (same as mafdr(p, 'BHFDR', true)).
+q = nan(size(p));
+okp = find(isfinite(p));
+m = numel(okp);
+if m == 0, return; end
+[ps, o] = sort(p(okp));
+qs = ps(:) .* m ./ (1:m)';
+qs = min(1, flipud(cummin(flipud(qs))));
+q(okp(o)) = qs;
+end
+
+function p = welchP(x, y)
+% Two-sided Welch t-test p-value for two samples.
+x = x(isfinite(x));  y = y(isfinite(y));
+n1 = numel(x);  n2 = numel(y);
+if n1 < 2 || n2 < 2, p = NaN; return; end
+v1 = var(x) / n1;  v2 = var(y) / n2;
+t = (mean(x) - mean(y)) / sqrt(v1 + v2);
+df = (v1 + v2)^2 / (v1^2 / (n1 - 1) + v2^2 / (n2 - 1));
+if ~isfinite(t) || ~(df > 0), p = NaN; return; end
+p = betainc(df / (df + t^2), df / 2, 0.5);
 end
 
 function [m, e] = meanSem(X)
