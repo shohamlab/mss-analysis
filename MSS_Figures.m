@@ -134,18 +134,23 @@ pnlD = uipanel(gD, 'BackgroundColor', 'w', 'BorderType', 'none');
 % ---- Whisker vs DMD tab
 tabC = uitab(tabs, 'Title', 'Whisker vs DMD');
 gC = uigridlayout(tabC, [2 1]);  gC.RowHeight = {30, '1x'};
-gCc = ctlRow(gC, {'Whisker A', 190, 'Whisker B', 190, 'DMD block', 190, '', 90});
+gCc = ctlRow(gC, {'Whisker A', 190, 'Whisker B', 190, 'DMD block', 190, ...
+    'Example cell (0 = auto)', 60, '', 90});
 ddCA = uidropdown(gCc, 'Items', {'-'});   ddCA.Layout.Column = 2;
 ddCB = uidropdown(gCc, 'Items', {'-'});   ddCB.Layout.Column = 4;
 ddCD = uidropdown(gCc, 'Items', {'-'});   ddCD.Layout.Column = 6;
+efCCell = uieditfield(gCc, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
+efCCell.Layout.Column = 8;
+efCCell.Tooltip = ['0 = the cell activated by both whisker and DMD with the clearest high-vs-low ' ...
+    'difference in both pairs (largest min(|zA - zB|, |zROI1 - zROI2|)).'];
 b = uibutton(gCc, 'Text', 'Update', 'FontWeight', 'bold', 'ButtonPushedFcn', @(~,~) updateCompare());
-b.Layout.Column = 8;
+b.Layout.Column = 10;
 pnlC = uipanel(gC, 'BackgroundColor', 'w', 'BorderType', 'none');
 
 % ---- SLM tab
 tabS = uitab(tabs, 'Title', 'SLM');
 gS = uigridlayout(tabS, [2 2]);  gS.RowHeight = {30, '1x'};  gS.ColumnWidth = {170, '1x'};
-gSc = ctlRow(gS, {'Example target (0 = auto)', 60, 'Matrix / map metric', 170, '', 90});
+gSc = ctlRow(gS, {'Example target (0 = auto)', 60, 'Matrix / map metric', 170, '', 90, '', 330});
 gSc.Layout.Column = [1 2];
 efSCell = uieditfield(gSc, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
 efSCell.Layout.Column = 2;
@@ -153,6 +158,9 @@ ddSMetric = uidropdown(gSc, 'Items', {'z vs SLM blank', 'dF/F minus SLM blank'},
 ddSMetric.Layout.Column = 4;
 b = uibutton(gSc, 'Text', 'Update', 'FontWeight', 'bold', 'ButtonPushedFcn', @(~,~) updateSLM());
 b.Layout.Column = 6;
+cbSAct = uicheckbox(gSc, 'Text', 'Only activated targets (drop rows and columns of the rest)', ...
+    'Value', false, 'ValueChangedFcn', @(~,~) redrawSLM());
+cbSAct.Layout.Column = 8;
 gSl = uigridlayout(gS, [3 1]);  gSl.RowHeight = {20, '1x', 22};  gSl.Padding = [0 0 0 0];
 gSl.Layout.Row = 2;  gSl.Layout.Column = 1;
 uilabel(gSl, 'Text', 'Cellseries blocks:', 'FontWeight', 'bold');
@@ -358,6 +366,7 @@ openFolder(dataDir);
     function o = styleOpts()
         o.font = ddFont.Value;  o.fs = efFontSz.Value;
         o.scale = efScale.Value;  o.scaleLbl = efScaleLbl.Value;
+        o.slmOnlyAct = cbSAct.Value;
         o.exc = EXC;  o.inh = INH;  o.gry = GRY;
     end
 
@@ -469,10 +478,10 @@ openFolder(dataDir);
         cleanupObj = onCleanup(@() safeDelete(dlg));
         try
             P = readParams();
-            SA = condStats(ddCA.Value, 'Puff', P);
-            SB = condStats(ddCB.Value, 'Puff', P);
-            [S1, R] = condStats(ddCD.Value, 'DMD roi 1', P);
-            S2 = condStats(ddCD.Value, 'DMD roi 2', P);
+            [SA, RA, ~, ctA, ccA] = condStats(ddCA.Value, 'Puff', P);
+            [SB, RB, ~, ctB, ccB] = condStats(ddCB.Value, 'Puff', P);
+            [S1, R, ~, ctD, cc1] = condStats(ddCD.Value, 'DMD roi 1', P);
+            [S2, ~, ~, ~, cc2] = condStats(ddCD.Value, 'DMD roi 2', P);
             D = struct();
             D.xy = xy;  D.fov = fov;  D.roi = roi;
             D.nameA = ddCA.Items{ddCA.ItemsData == ddCA.Value};
@@ -497,6 +506,32 @@ openFolder(dataDir);
             both = wcat == 3;
             [D.rIdx, D.pIdx] = corrP(D.wIdx(both), D.dIdx(both));
             D.nIdx = sum(both & isfinite(D.wIdx) & isfinite(D.dIdx));
+            % example cell: high vs low in both pairs
+            if efCCell.Value >= 1 && efCCell.Value <= numel(w)
+                ex = efCCell.Value;  exRule = 'chosen by user';
+            else
+                sc = min(abs(SA.z - SB.z), abs(S1.z - S2.z));
+                sc(~(both & valid) | ~isfinite(sc)) = -Inf;
+                if all(isinf(sc))                       % no cell activated by both: use any valid cell
+                    sc = min(abs(SA.z - SB.z), abs(S1.z - S2.z));
+                    sc(~valid | ~isfinite(sc)) = -Inf;
+                end
+                [~, ex] = max(sc);
+                exRule = 'auto: activated by both, largest min(|zA - zB|, |zROI1 - zROI2|)';
+            end
+            D.ex = ex;
+            D.exZ = [SA.z(ex), SB.z(ex), S1.z(ex), S2.z(ex)];
+            BA = getBlock(ddCA.Value);
+            D.XA = cellTrialsLocal(BA, RA, ex, RA.condTrials{ccA});
+            D.XA0 = cellTrialsLocal(BA, RA, ex, RA.condTrials{ctA});
+            BB = getBlock(ddCB.Value);
+            D.XB = cellTrialsLocal(BB, RB, ex, RB.condTrials{ccB});
+            D.XB0 = cellTrialsLocal(BB, RB, ex, RB.condTrials{ctB});
+            BD = getBlock(ddCD.Value);
+            D.X1 = cellTrialsLocal(BD, R, ex, R.condTrials{cc1});
+            D.X2 = cellTrialsLocal(BD, R, ex, R.condTrials{cc2});
+            D.XD0 = cellTrialsLocal(BD, R, ex, R.condTrials{ctD});
+            D.t = R.t;
             D.methods = methodsText(R.P, {['Whisker A: ' D.nameA], ['Whisker B: ' D.nameB], ['DMD: ' D.nameD], ...
                 'Whisker-activated = excited by A or B; DMD-activated = excited by roi 1 or roi 2.', ...
                 sprintf('Cells: %d; whisker only %d, DMD only %d, both %d, neither %d', N, D.counts), ...
@@ -505,7 +540,10 @@ openFolder(dataDir);
                 sprintf('Best whisker z vs best DMD z: Pearson r = %.3f, p = %.3g (n = %d)', D.rBest, D.pBest, N), ...
                 'Preference index = (|A| - |B|) / (|A| + |B|) of dF/F minus control.', ...
                 sprintf('Whisker preference (A vs B) vs DMD preference (roi 1 vs roi 2), cells activated by both: r = %.3f, p = %.3g (n = %d)', ...
-                D.rIdx, D.pIdx, D.nIdx)});
+                D.rIdx, D.pIdx, D.nIdx), ...
+                sprintf('Example cell %d (%s): z puff A %.2f, puff B %.2f, DMD roi 1 %.2f, roi 2 %.2f', ...
+                D.ex, exRule, D.exZ), ...
+                'Example traces: mean +/- SEM over trials; no-puff trials of both whisker blocks pooled.'});
             D.table = table((1:numel(w))', xy(:, 1), xy(:, 2), wcat, SA.z, SB.z, S1.z, S2.z, ...
                 SA.p, SB.p, S1.p, S2.p, D.wIdx, D.dIdx, 'VariableNames', {'Cell', 'X', 'Y', ...
                 'Category_0none_1whisker_2DMD_3both', 'zA', 'zB', 'zROI1', 'zROI2', 'pA', 'pB', ...
@@ -588,7 +626,7 @@ openFolder(dataDir);
             D.rowTarget = D.targets;  D.rowCol = 1:nT;
 
             % off-target cells vs distance (one value per cell per target)
-            dd = [];  vv = [];  ss = [];
+            dd = [];  vv = [];  ss = [];  ti = [];
             for i = 1:nT
                 tc = D.targets(i);
                 v = pick(Ss{i}, D.metric);
@@ -597,12 +635,9 @@ openFolder(dataDir);
                 dd = [dd; hypot(xy(others, 1) - xy(tc, 1), xy(others, 2) - xy(tc, 2))]; %#ok<AGROW>
                 vv = [vv; v(others)]; %#ok<AGROW>
                 ss = [ss; Ss{i}.sig(others) & Ss{i}.eff(others) > 0]; %#ok<AGROW>
+                ti = [ti; repmat(i, numel(others), 1)]; %#ok<AGROW>
             end
-            D.binEdges = 0:20:(max(dd) + 20);
-            [~, bn] = histc(dd, D.binEdges); %#ok<HISTC>
-            nb = numel(D.binEdges) - 1;
-            [D.offMean, D.offSem] = binStats(vv, bn, nb);
-            D.offFrac = accumarray(bn(bn > 0), double(ss(bn > 0)), [nb 1], @mean, NaN)';
+            D.offD = dd;  D.offV = vv;  D.offS = ss;  D.offT = ti;   % binned when drawing
 
             % example target: all its stimulation trials, pooled over blocks
             if efSCell.Value > 0 && any(D.targets == efSCell.Value)
@@ -652,6 +687,10 @@ openFolder(dataDir);
         end
     end
 
+    function redrawSLM()
+        if ~isempty(figData.slm), drawSLM(pnlS, figData.slm, styleOpts()); end
+    end
+
 %% ================================================================== export
     function exportCurrent()
         t = tabs.SelectedTab;
@@ -678,8 +717,13 @@ openFolder(dataDir);
             exportgraphics(f, [base '.png'], 'Resolution', 600, 'BackgroundColor', 'white');
             savefig(f, [base '.fig']);
             writetable(D.table, [base '_data.csv']);
+            mt = D.methods;
+            if strcmp(key, 'slm') && cbSAct.Value
+                mt{end+1} = sprintf(['Matrix and off-target panels: activated targets only (%d of %d); ' ...
+                    'rows and columns of non-activated targets removed.'], sum(D.onAct), numel(D.onAct));
+            end
             fid = fopen([base '_methods.txt'], 'w');
-            fprintf(fid, '%s\n', D.methods{:});
+            fprintf(fid, '%s\n', mt{:});
             fclose(fid);
             setStatus(['Exported ' base '.pdf/.png/.fig + _data.csv + _methods.txt']);
         catch err
@@ -762,6 +806,33 @@ ax.XLim = [t(1) t(end)];  ax.YLim = yl;
 xlabel(ax, 'Time from onset (s)');  ylabel(ax, '\DeltaF/F');
 legend(ax, [h1 h2], {sprintf('%s (n=%d)', nameS, size(Xs, 1)), sprintf('%s (n=%d)', nameC, size(Xc, 1))}, ...
     'Box', 'off', 'Location', 'northeast');
+end
+
+function multiTrace(ax, t, Xs, names, cols, pulse)
+% mean +/- SEM of several conditions; stimulus shaded (or a line at 0 for brief pulses)
+lo = Inf;  hi = -Inf;
+ms = cell(size(Xs));  es = ms;
+for k = 1:numel(Xs)
+    [ms{k}, es{k}] = meanSem(Xs{k});
+    lo = min([lo, ms{k} - es{k}]);  hi = max([hi, ms{k} + es{k}]);
+end
+if ~isfinite(lo) || ~isfinite(hi) || lo >= hi, lo = -0.1; hi = 0.1; end
+yl = [lo hi] + [-0.08 0.08] * (hi - lo);
+hold(ax, 'on');
+if diff(pulse) >= 0.05
+    patch(ax, pulse([1 2 2 1]), yl([1 1 2 2]), [1 0.85 0.4], 'EdgeColor', 'none', 'FaceAlpha', 0.4);
+else
+    xline(ax, 0, ':', 'Color', [0.4 0.4 0.4]);
+end
+h = gobjects(1, numel(Xs));
+for k = numel(Xs):-1:1                     % control first, so the stimuli are drawn on top
+    h(k) = shadedTrace(ax, t, ms{k}, es{k}, cols{k});
+end
+hold(ax, 'off');
+ax.XLim = [t(1) t(end)];  ax.YLim = yl;
+xlabel(ax, 'Time from onset (s)');  ylabel(ax, '\DeltaF/F');
+lab = cellfun(@(n, X) sprintf('%s (n=%d)', n, size(X, 1)), names, Xs, 'UniformOutput', false);
+legend(ax, h, lab, 'Box', 'off', 'Location', 'northeast');
 end
 
 function drawWhisker(parent, D, o)
@@ -857,7 +928,7 @@ finishFigure(parent, o);
 end
 
 function drawCompare(parent, D, o)
-tl = newLayout(parent, 2, 2);
+tl = newLayout(parent, 2, 3);
 cols = [0.55 0.2 0.75; 0 0.6 0.3; 0.95 0.5 0];   % whisker only, DMD only, both
 names = {'whisker only', 'DMD only', 'both'};
 nC = size(D.xy, 1);
@@ -872,6 +943,7 @@ for k = 1:3
         'LineWidth', 0.25);
 end
 drawRoiOutlines(ax, D.roi, nC);
+plot(ax, D.xy(D.ex, 1), D.xy(D.ex, 2), 'o', 'MarkerSize', 9, 'Color', 'k', 'LineWidth', 1);
 hold(ax, 'off');
 mapAxes(ax, D.fov, o);
 legend(ax, hs, names, 'Box', 'off', 'Location', 'southoutside', 'Orientation', 'horizontal');
@@ -894,6 +966,12 @@ text(ax, 0.98, 0.95, sprintf('n = %d cells\nneither: %d', D.N, D.counts(4)), 'Un
 panelLetter(ax, 'b');
 
 ax = nexttile(tl, 3);
+multiTrace(ax, D.t, {D.XA, D.XB, [D.XA0; D.XB0]}, {'Puff A', 'Puff B', 'No puff'}, ...
+    {[0.45 0.1 0.6], [0.8 0.55 0.95], [0.45 0.45 0.45]}, [0 0.25]);
+title(ax, sprintf('Cell %d, whisker (z: A %.1f, B %.1f)', D.ex, D.exZ(1), D.exZ(2)), 'FontWeight', 'normal');
+panelLetter(ax, 'c');
+
+ax = nexttile(tl, 4);
 hold(ax, 'on');
 v = D.valid;
 scatter(ax, D.wBest(v & D.category == 0), D.dBest(v & D.category == 0), 6, [0.75 0.75 0.75], 'filled');
@@ -901,16 +979,18 @@ for k = 1:3
     m = v & D.category == k;
     scatter(ax, D.wBest(m), D.dBest(m), 12, cols(k, :), 'filled');
 end
+plot(ax, D.wBest(D.ex), D.dBest(D.ex), 'o', 'MarkerSize', 8, 'Color', 'k', 'LineWidth', 1);
 xline(ax, 0, 'k:');  yline(ax, 0, 'k:');
 hold(ax, 'off');
 xlabel(ax, 'Best whisker response (z)');  ylabel(ax, 'Best DMD response (z)');
 title(ax, sprintf('r = %.2f, p = %.2g', D.rBest, D.pBest), 'FontWeight', 'normal');
-panelLetter(ax, 'c');
+panelLetter(ax, 'd');
 
-ax = nexttile(tl, 4);
+ax = nexttile(tl, 5);
 m = D.category == 3 & isfinite(D.wIdx) & isfinite(D.dIdx);
 hold(ax, 'on');
 scatter(ax, D.wIdx(m), D.dIdx(m), 14, cols(3, :), 'filled', 'MarkerEdgeColor', [0.2 0.2 0.2], 'LineWidth', 0.25);
+if m(D.ex), plot(ax, D.wIdx(D.ex), D.dIdx(D.ex), 'o', 'MarkerSize', 8, 'Color', 'k', 'LineWidth', 1); end
 xline(ax, 0, 'k:');  yline(ax, 0, 'k:');
 hold(ax, 'off');
 ax.XLim = [-1.05 1.05];  ax.YLim = [-1.05 1.05];  ax.DataAspectRatio = [1 1 1];
@@ -918,7 +998,13 @@ xlabel(ax, 'Whisker preference (+1 = A, -1 = B)');
 ylabel(ax, 'DMD preference (+1 = roi 1, -1 = roi 2)');
 title(ax, sprintf('Cells activated by both: r = %.2f, p = %.2g, n = %d', D.rIdx, D.pIdx, D.nIdx), ...
     'FontWeight', 'normal');
-panelLetter(ax, 'd');
+panelLetter(ax, 'e');
+
+ax = nexttile(tl, 6);
+multiTrace(ax, D.t, {D.X1, D.X2, D.XD0}, {'DMD roi 1', 'DMD roi 2', 'No DMD'}, ...
+    {roiColor(1), roiColor(2), [0.45 0.45 0.45]}, [0 0.02]);
+title(ax, sprintf('Cell %d, DMD (z: roi 1 %.1f, roi 2 %.1f)', D.ex, D.exZ(3), D.exZ(4)), 'FontWeight', 'normal');
+panelLetter(ax, 'f');
 title(tl, sprintf('A: %s   B: %s   DMD: %s', D.nameA, D.nameB, D.nameD), 'FontWeight', 'bold', ...
     'Interpreter', 'none');
 finishFigure(parent, o);
@@ -926,43 +1012,56 @@ end
 
 function drawSLM(parent, D, o)
 tl = newLayout(parent, 3, 3);
-nR = size(D.M, 1);  nT = numel(D.targets);   % square: one row and one column per targeted cell
+nAll = numel(D.targets);
+onlyAct = isfield(o, 'slmOnlyAct') && o.slmOnlyAct;
+if onlyAct, keep = find(D.onAct); else, keep = 1:nAll; end
+nT = numel(keep);  nR = nT;                    % square: stimulated x responding targeted cell
+Mk = D.M(keep, keep);
 ax = nexttile(tl, 1, [2 2]);
-imagesc(ax, D.M);
+if nT == 0
+    text(ax, 0.5, 0.5, 'No activated targets', 'Units', 'normalized', 'HorizontalAlignment', 'center');
+    Mk = nan(1);
+end
+imagesc(ax, Mk);
 colormap(ax, bwr(256));
-lim = robustAbsMax(D.M(:));  ax.CLim = [-lim lim];
+lim = robustAbsMax(Mk(:));  ax.CLim = [-lim lim];
 cb = colorbar(ax);
 if strcmp(D.metric, 'z'), cb.Label.String = 'Response (z vs SLM blank)'; else, cb.Label.String = '\DeltaF/F - blank'; end
 hold(ax, 'on');
 for i = 1:nR
-    rectangle(ax, 'Position', [D.rowCol(i) - 0.5, i - 0.5, 1, 1], 'EdgeColor', 'k', 'LineWidth', 0.75);
+    rectangle(ax, 'Position', [i - 0.5, i - 0.5, 1, 1], 'EdgeColor', 'k', 'LineWidth', 0.75);
 end
 hold(ax, 'off');
-ax.YDir = 'reverse';  ax.XLim = [0.5 nT + 0.5];  ax.YLim = [0.5 nR + 0.5];
-if nT <= 60, ax.XTick = 1:nT; ax.XTickLabel = string(D.targets); ax.XTickLabelRotation = 90;
+ax.YDir = 'reverse';  ax.XLim = [0.5 max(nT, 1) + 0.5];  ax.YLim = [0.5 max(nR, 1) + 0.5];
+if nT >= 1 && nT <= 60, ax.XTick = 1:nT; ax.XTickLabel = string(D.targets(keep)); ax.XTickLabelRotation = 90;
 else, ax.XTick = []; end
-if nR <= 60, ax.YTick = 1:nR; ax.YTickLabel = D.rowLabel;
+if nR >= 1 && nR <= 60, ax.YTick = 1:nR; ax.YTickLabel = D.rowLabel(keep);
 else, ax.YTick = []; end
 ax.TickLength = [0 0];
 xlabel(ax, 'Responding targeted cell');  ylabel(ax, 'Stimulated cell (blocks)');
-title(ax, 'Each targeted cell''s response to stimulation of every target (diagonal = on-target)', 'FontWeight', 'normal');
+if onlyAct
+    title(ax, sprintf('Activated targets only (%d of %d): response to each stimulation (diagonal = on-target)', ...
+        nT, nAll), 'FontWeight', 'normal');
+else
+    title(ax, 'Each targeted cell''s response to stimulation of every target (diagonal = on-target)', 'FontWeight', 'normal');
+end
 panelLetter(ax, 'a');
 
 ax = nexttile(tl, 3);
 [vs, oo] = sort(D.onV, 'descend');
 hold(ax, 'on');
-bh = bar(ax, 1:nR, vs, 0.8, 'FaceColor', 'flat', 'EdgeColor', 'none');
-cd = repmat(o.gry, nR, 1);
+bh = bar(ax, 1:nAll, vs, 0.8, 'FaceColor', 'flat', 'EdgeColor', 'none');
+cd = repmat(o.gry, nAll, 1);
 cd(D.onAct(oo), :) = repmat(o.exc, sum(D.onAct), 1);
 bh.CData = cd;
 fl = find(D.onFlag(oo));
 if ~isempty(fl), plot(ax, fl, vs(fl), 'kx', 'MarkerSize', 4); end
 yline(ax, 0, 'k-');
 hold(ax, 'off');
-ax.XLim = [0 nR + 1];
+ax.XLim = [0 nAll + 1];
 xlabel(ax, 'Targeted cell (sorted)');
 if strcmp(D.metric, 'z'), ylabel(ax, 'On-target z'); else, ylabel(ax, 'On-target \DeltaF/F'); end
-title(ax, sprintf('%d of %d targets activated', sum(D.onAct), nR), 'FontWeight', 'normal');
+title(ax, sprintf('%d of %d targets activated', sum(D.onAct), nAll), 'FontWeight', 'normal');
 panelLetter(ax, 'b');
 
 ax = nexttile(tl, 6);
@@ -983,19 +1082,27 @@ cb = colorbar(ax);  cb.Label.String = 'On-target response';
 title(ax, 'Targeted cells', 'FontWeight', 'normal');
 panelLetter(ax, 'd');
 
-ctr = D.binEdges(1:end-1) + diff(D.binEdges) / 2;
+use = ismember(D.offT, keep);
+binEdges = 0:20:(max([D.offD; 0]) + 20);
+[~, bn] = histc(D.offD, binEdges); %#ok<HISTC>
+nb = numel(binEdges) - 1;
+[offMean, offSem] = binStats(D.offV(use), bn(use), nb);
+okb = use & bn > 0;
+offFrac = accumarray(bn(okb), double(D.offS(okb)), [nb 1], @mean, NaN)';
+ctr = binEdges(1:end-1) + diff(binEdges) / 2;
 ax = nexttile(tl, 8);
 hold(ax, 'on');
-shadedTrace(ax, ctr, D.offMean, D.offSem, [0.2 0.2 0.2]);
+shadedTrace(ax, ctr, offMean, offSem, [0.2 0.2 0.2]);
 yline(ax, 0, 'k:');
 hold(ax, 'off');
 xlabel(ax, 'Distance from target (px)');
 if strcmp(D.metric, 'z'), ylabel(ax, 'Non-target response (z)'); else, ylabel(ax, 'Non-target \DeltaF/F'); end
-title(ax, 'Off-target response vs distance', 'FontWeight', 'normal');
+if onlyAct, title(ax, 'Off-target response vs distance (activated targets)', 'FontWeight', 'normal');
+else, title(ax, 'Off-target response vs distance', 'FontWeight', 'normal'); end
 panelLetter(ax, 'e');
 
 ax = nexttile(tl, 9);
-bar(ax, ctr, 100 * D.offFrac, 1, 'FaceColor', o.exc, 'EdgeColor', 'none');
+bar(ax, ctr, 100 * offFrac, 1, 'FaceColor', o.exc, 'EdgeColor', 'none');
 xlabel(ax, 'Distance from target (px)');  ylabel(ax, '% non-target cells excited');
 title(ax, 'Off-target activation vs distance', 'FontWeight', 'normal');
 panelLetter(ax, 'f');
