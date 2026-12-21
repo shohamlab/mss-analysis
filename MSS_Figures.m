@@ -297,18 +297,24 @@ openFolder(dataDir);
         for dd = [ddDBlock ddTNSrc]
             dd.Items = srcItems;  dd.ItemsData = srcData;  dd.Value = srcData(1);
         end
+        if ~any(srcData > 0) && any(srcData == -1), ddTNSrc.Value = -1; end   % tuning: most trials
         populateSLMBlocks();
     end
 
     function [items, data] = dmdSourceItems()
-        % DMD-only blocks (one at a time) and, if present, the no-SLM trials of the good
-        % DMDcellseries blocks pooled (data -1)
+        % Sources of DMD-only trials. data:  bi > 0  a DMD block;
+        %                                   -1 - bi a DMDcellseries block, its no-SLM (DMD-only) trials;
+        %                                   -1      all good DMDcellseries blocks pooled
         df = find(strcmp({blocks.type}, 'DMD'));
         items = strcat({blocks(df).name}, arrayfun(@(k) aomText(blocks(k).base), df, 'UniformOutput', false));
         data = df;
         dc = goodBlocks('DMDcellseries');
-        if ~isempty(dc)
-            items{end+1} = sprintf('DMDcellseries pooled (blocks %s; no-SLM trials)', ...
+        for k = dc
+            items{end+1} = sprintf('%s - DMD-only trials%s', blocks(k).name, aomText(blocks(k).base)); %#ok<AGROW>
+            data(end+1) = -1 - k; %#ok<AGROW>
+        end
+        if numel(dc) > 1
+            items{end+1} = sprintf('DMDcellseries pooled (blocks %s; DMD-only trials)', ...
                 strjoin(arrayfun(@(k) sprintf('%d', blocks(k).num), dc, 'UniformOutput', false), ','));
             data(end+1) = -1;
         end
@@ -506,7 +512,8 @@ openFolder(dataDir);
     end
 
     function [S, D] = dmdSourceStats(src, k, P, D)
-        % DMD roi k vs no DMD, from one DMD block (src > 0) or pooled DMDcellseries (src = -1)
+        % DMD roi k vs control, from a DMD block (src > 0), the DMD-only trials of one
+        % DMDcellseries block (src = -1 - bi), or of all good DMDcellseries blocks (src = -1)
         if src > 0
             [S, R, Bk, ctrl, cc] = condStats(src, sprintf('DMD roi %d', k), P);
             D.parts{k} = struct('bi', src, 'R', R, 'trials', R.condTrials{cc}, 'ctrlTrials', R.condTrials{ctrl}, ...
@@ -515,14 +522,27 @@ openFolder(dataDir);
             D.blockNames = {blocks(src).name};
             clear Bk
         else
-            % DMDcellseries has no "no SLM + no DMD" trials: the baseline is the blank spot without DMD
+            % DMD-only trials of DMDcellseries ("no SLM + DMD roi k"). These blocks have no
+            % "no SLM + no DMD" trials, so the baseline is the blank spot without DMD.
             G = gatherTrials(goodBlocks('DMDcellseries'), sprintf('no SLM + DMD roi %d', k), ...
                 'SLM blank + no DMD', P);
-            S = pooledStats(G.stim, G.ctrl, G.bad, G.P);
-            D.parts{k} = G.parts;
             D.pool{k} = G;
-            D.nStim(k) = size(G.stim, 2);  D.nCtrl = size(G.ctrl, 2);  D.bad = G.bad;  D.t = G.t;  D.P = G.P;
             D.blockNames = arrayfun(@(p) blocks(p.bi).name, G.parts, 'UniformOutput', false);
+            D.t = G.t;  D.P = G.P;
+            if src == -1                                     % all blocks pooled
+                S = pooledStats(G.stim, G.ctrl, G.bad, G.P);
+                D.parts{k} = G.parts;
+                D.nStim(k) = size(G.stim, 2);  D.nCtrl = size(G.ctrl, 2);  D.bad = G.bad;
+                D.doseSel = 0;
+            else                                             % one block, as if it were a DMD block
+                j = find([G.parts.bi] == -1 - src, 1);
+                if isempty(j), error('MSS:dmd', 'No DMD-only trials in %s.', blocks(-1 - src).name); end
+                pj = G.parts(j);
+                S = pooledStats(G.stim(:, pj.cs), G.ctrl(:, pj.cc), pj.R.bad, G.P);
+                D.parts{k} = pj;
+                D.nStim(k) = numel(pj.cs);  D.nCtrl = numel(pj.cc);  D.bad = pj.R.bad;
+                D.doseSel = j;
+            end
         end
     end
 
@@ -588,7 +608,7 @@ openFolder(dataDir);
             if src > 0
                 % fraction excited vs AOM power over all DMD-only blocks
                 df = find(strcmp({blocks.type}, 'DMD'));
-                D.doseIsAOM = true;
+                D.doseIsAOM = true;  D.doseSel = 0;
                 D.doseX = arrayfun(@(k) aomValue(blocks(k).base), df);
                 D.doseLabels = arrayfun(@(k) blocks(k).name, df, 'UniformOutput', false);
                 D.doseFrac = nan(numel(df), 2);
@@ -617,8 +637,14 @@ openFolder(dataDir);
                     end
                 end
                 D = rmfield(D, 'pool');
-                doseTxt = ['Pooled "no SLM + DMD roi k" vs "SLM blank + no DMD" (baseline; blank hologram, no target) trials of DMDcellseries blocks ' ...
-                    strjoin(D.blockNames, ', ') '. Fraction excited per block (roi1/roi2): ' ...
+                if src == -1
+                    srcTxt = ['Pooled DMD-only trials of DMDcellseries blocks ' strjoin(D.blockNames, ', ')];
+                else
+                    srcTxt = ['DMD-only trials of ' blocks(-1 - src).name];
+                end
+                D.doseLabels = cellfun(@(n) strrep(n, 'DMDcellseries ', ''), D.blockNames, 'UniformOutput', false);
+                doseTxt = [srcTxt ': "no SLM + DMD roi k" vs baseline "SLM blank + no DMD" (blank hologram, ' ...
+                    'no target; these blocks have no trials without both). Fraction excited per block (roi1/roi2): ' ...
                     strjoin(arrayfun(@(j) sprintf('%s %.3f/%.3f', D.blockNames{j}, D.doseFrac(j, 1), ...
                     D.doseFrac(j, 2)), 1:np, 'UniformOutput', false), '; ')];
             end
@@ -1403,7 +1429,12 @@ if D.doseIsAOM
 else
     bh = bar(ax, 1:numel(D.doseX), 100 * D.doseFrac, 'grouped');
     for k = 1:2, bh(k).FaceColor = roiColor(k);  bh(k).EdgeColor = 'none'; end
+    if isfield(D, 'doseSel') && D.doseSel > 0             % the block shown in a-b, d-e
+        top = 100 * max(D.doseFrac(D.doseSel, :));
+        rectangle(ax, 'Position', [D.doseSel - 0.42, 0, 0.84, top * 1.04], 'EdgeColor', 'k', 'LineWidth', 1);
+    end
     ax.XTick = 1:numel(D.doseX);  ax.XTickLabel = D.doseLabels;  ax.XTickLabelRotation = 30;
+    xlabel(ax, 'DMDcellseries block (DMD-only trials)');
     title(ax, 'Fraction excited in each block', 'FontWeight', 'normal');
 end
 hold(ax, 'off');
