@@ -92,7 +92,21 @@ Recording days are always analysed separately (cells are not matched across days
    target-label x cell-label matrix; influence vs distance; influence vs tuning
    similarity (cosine of the cells' response vectors over chosen conditions, or Pearson
    with 3+ conditions).
-5. **Statistics**: same-minus-other difference tested by permuting the cells' barrel
+5. **Similarity vs influence** (select 2+ tuning conditions, e.g. puff and DMD-only
+   blocks, so similarity and influence come from different trials):
+   - only cells with reliable tuning (significant to >= 1 tuning condition, or split-half
+     reliable) are used;
+   - influence vs similarity is plotted per distance band (edges set in the panel);
+   - per-target regression slopes of influence on similarity, with distance-bin
+     covariates (also inside each band) and optionally the blank-trial noise
+     correlation, are tested across targets (t-test and sign test);
+   - a distance-preserving null shuffles similarity within each target x distance bin;
+   - `fitlme(influence ~ similarity + distance bin [+ noise] + (1 + similarity | target))`;
+   - a similarity-vs-distance plot shows how strong the distance confound is.
+   On synthetic data with similarity confounded with distance (r = -0.41) and no real
+   effect, the raw correlation is r = 0.19 but all of these tests are null (p > 0.39);
+   with a real effect they recover the true slope.
+6. **Statistics**: same-minus-other difference tested by permuting the cells' barrel
    labels, raw and after subtracting the mean influence at each distance; plus
    `fitlme(influence ~ category + distance bin + (1|target))` when the Statistics Toolbox
    is available.

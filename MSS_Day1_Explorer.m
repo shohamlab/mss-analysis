@@ -68,6 +68,13 @@ function MSS_Day1_Explorer(dataDir)
 %   distance, and vs target-cell tuning similarity (cosine, or Pearson over >= 3
 %   conditions). Same-vs-other is tested by permuting the cells' barrel labels, raw and
 %   after removing the distance trend, and with fitlme when available.
+%   Similarity vs influence: tuning vectors can be restricted to reliable cells
+%   (significant to a tuning condition, or split-half reliable); influence vs similarity
+%   is shown per distance band; per-target regression slopes of influence on similarity
+%   (with distance-bin covariates and, optionally, the blank-trial noise correlation)
+%   are tested across targets (t-test and sign test), overall and per band; a shuffle
+%   of similarity within each target x distance bin gives a distance-preserving null;
+%   fitlme(influence ~ similarity + distance bin [+ noise] + (1 + similarity | target)).
 %   Recording days are always analysed separately.
 %
 %   Tuning tab: tuning index = (|A| - |B|) / (|A| + |B|) from the mean dF/F of each cell
@@ -365,15 +372,28 @@ lbSimConds.Tooltip = 'Conditions whose mean dF/F form each cell''s tuning vector
 ddSimMetric = infField('Similarity', uidropdown(gInfL, ...
     'Items', {'Cosine (2+ conditions)', 'Pearson (3+ conditions)'}, 'ItemsData', {'cosine', 'pearson'}));
 cbSimZ = infWide(uicheckbox(gInfL, 'Value', true, 'Text', 'z-score each condition across cells first'));
+ddSimRel = infField('Use cells whose tuning is', uidropdown(gInfL, ...
+    'Items', {'Any (all cells)', 'Significant to >= 1 condition', 'Split-half reliable'}, ...
+    'ItemsData', {'all', 'sig', 'split'}, 'Value', 'sig'));
+efSimRel = infField('Split-half threshold', uieditfield(gInfL, 'numeric', 'Value', 0.5, 'Limits', [-1 1]));
+efSimRel.Tooltip = ['Similarity (same metric) between the tuning vectors from odd and even trials; ' ...
+    'cells below this are left out of the similarity analysis.'];
+efBands = infField('Distance bands (edges)', uieditfield(gInfL, 'text', 'Value', '75 150'));
+efBands.Tooltip = ['Band edges in the same units as distance (px unless a pixel size is set). ' ...
+    '"75 150" gives: exclusion radius-75, 75-150, >150.'];
+cbNoise = infWide(uicheckbox(gInfL, 'Value', true, ...
+    'Text', 'Include noise correlation (blank trials) as covariate'));
 infWide(uibutton(gInfL, 'Text', 'Run influence analysis', 'FontWeight', 'bold', ...
     'ButtonPushedFcn', @(~,~) runInfluence()), 30);
 taInf = infWide(uitextarea(gInfL, 'Editable', 'off', 'FontName', 'Consolas', 'FontSize', 10, ...
     'Value', {'Set the options and press "Run influence analysis".'}), 260);
-gInfR = uigridlayout(gInf, [2 2]);
+gInfR = uigridlayout(gInf, [2 3]);
 axInfBar = uiaxes(gInfR);
 axInfMat = uiaxes(gInfR);
 axInfDist = uiaxes(gInfR);
 axInfSim = uiaxes(gInfR);
+axInfSlope = uiaxes(gInfR);
+axInfSimDist = uiaxes(gInfR);
 
 populateDayList();
 populateBlockList();
@@ -499,7 +519,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
 
     function clearDisplays()
         for ax = [axMap axTrace axRaster axPop axTgt axDist axSum axTunSc axTunMap axNet axAnovaBar ...
-                axAnovaMap axInfBar axInfMat axInfDist axInfSim]
+                axAnovaMap axInfBar axInfMat axInfDist axInfSim axInfSlope axInfSimDist]
             legend(ax, 'off');
             colorbar(ax, 'off');
             cla(ax);
@@ -1079,9 +1099,11 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         lbSimConds.Value = zeros(1, 0);
     end
 
-    function [V, names] = tuningVectors(sel, P)
-        % mean dF/F of every cell in each selected condition (cells x conditions)
-        V = [];  names = {};
+    function [V, names, Vsig, V1, V2] = tuningVectors(sel, P)
+        % mean dF/F of every cell in each selected condition (cells x conditions), whether
+        % each cell responded significantly (panel test vs that block's control), and the
+        % means of odd and even trials (for split-half reliability)
+        V = [];  names = {};  Vsig = [];  V1 = [];  V2 = [];
         bis = unique([simList(sel).bi], 'stable');
         for b = bis
             if b == curBlock && ~isempty(B), Bk = B; else, Bk = getBlock(b, true); end
@@ -1096,6 +1118,11 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
                 end
                 V = [V, Rk.M(:, cc)]; %#ok<AGROW>
                 names{end+1} = sprintf('%s | %s', blocks(b).name, simList(j).label); %#ok<AGROW>
+                Sk = contrastStats(Rk, cc, autoControl(Ck));
+                Vsig = [Vsig, Sk.sig(:)]; %#ok<AGROW>
+                tr = Rk.condTrials{cc};
+                V1 = [V1, mean(Rk.resp(:, tr(1:2:end)), 2, 'omitnan')]; %#ok<AGROW>
+                V2 = [V2, mean(Rk.resp(:, tr(2:2:end)), 2, 'omitnan')]; %#ok<AGROW>
             end
         end
     end
@@ -1141,14 +1168,14 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         end
 
         % ---- optional tuning vectors for similarity
-        V = [];  simNames = {};
+        V = [];  simNames = {};  Vsig = [];  V1 = [];  V2 = [];
         sel = lbSimConds.Value;
         dlg = uiprogressdlg(fig, 'Title', 'Influence', 'Cancelable', 'on', 'Message', 'Preparing ...');
         cleanupObj = onCleanup(@() delete(dlg));
         if numel(sel) >= 2
             dlg.Message = 'Computing tuning vectors ...';
             try
-                [V, simNames] = tuningVectors(sel, P);
+                [V, simNames, Vsig, V1, V2] = tuningVectors(sel, P);
             catch err
                 uialert(fig, err.message, 'Tuning similarity');
                 return
@@ -1164,7 +1191,8 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         end
 
         % ---- collect target -> cell pairs
-        tI = {};  cI = {};  infC = {};  dst = {};  bl = {};  tid = {};
+        tI = {};  cI = {};  infC = {};  dst = {};  bl = {};  tid = {};  nzC = {};
+        useNoise = cbNoise.Value;
         nT = 0;  skipAct = 0;  skipFlag = 0;  notes = {};
         for ii = 1:numel(idx)
             if dlg.CancelRequested, return; end
@@ -1187,6 +1215,9 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
             if ctrl == 0
                 notes{end+1} = sprintf('%s: no blank condition, skipped', blocks(bi).name); %#ok<AGROW>
                 continue
+            end
+            if useNoise                        % trial-to-trial correlation on blank trials
+                NCk = noiseCorr(Rk.resp(:, Rk.condTrials{ctrl}));
             end
             for cc = 1:numel(Ck.labels)
                 tc = Ck.condTarget(cc);
@@ -1219,6 +1250,11 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
                 dst{end+1} = dd(okv); %#ok<AGROW>
                 bl{end+1} = repmat(bi, sum(okv), 1); %#ok<AGROW>
                 tid{end+1} = repmat(nT, sum(okv), 1); %#ok<AGROW>
+                if useNoise
+                    nzC{end+1} = NCk(sub2ind(size(NCk), repmat(tc, sum(okv), 1), cells(okv))); %#ok<AGROW>
+                else
+                    nzC{end+1} = nan(sum(okv), 1); %#ok<AGROW>
+                end
             end
         end
         if nT == 0
@@ -1228,6 +1264,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         end
         tI = vertcat(tI{:});  cI = vertcat(cI{:});  infl = vertcat(infC{:});
         dst = vertcat(dst{:});  bl = vertcat(bl{:});  tid = vertcat(tid{:});
+        noise = vertcat(nzC{:});
         pcat = pairCategory(L(tI), L(cI));      % 1 same, 2 other, 3 cell unassigned, 4 target unassigned
         catNames = {'same barrel', 'other barrel', 'cell unassigned', 'target unassigned'};
 
@@ -1264,14 +1301,36 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
             end
         end
 
-        % ---- similarity per pair
-        sim = [];
+        % ---- similarity per pair (reliable cells only)
+        sim = [];  simRes = [];  relTxt = '';  lmeSimTxt = {};
+        bandEdges = [rad, NaN, Inf];
         if ~isempty(V)
+            zs = @(M) (M - mean(M, 1, 'omitnan')) ./ std(M, 0, 1, 'omitnan');
             Vz = V;
-            if cbSimZ.Value
-                Vz = (V - mean(V, 1, 'omitnan')) ./ std(V, 0, 1, 'omitnan');
+            if cbSimZ.Value, Vz = zs(V); end
+            switch ddSimRel.Value
+                case 'sig'
+                    rel = any(Vsig, 2);
+                    relTxt = sprintf('%d of %d cells significant to >= 1 tuning condition', sum(rel), numel(rel));
+                case 'split'
+                    A1 = V1;  A2 = V2;
+                    if cbSimZ.Value, A1 = zs(V1);  A2 = zs(V2); end
+                    rr = pairSimilarity([A1; A2], (1:nCells)', (nCells + (1:nCells))', ddSimMetric.Value);
+                    rel = rr >= efSimRel.Value;
+                    relTxt = sprintf('%d of %d cells split-half reliable (>= %.2f; median %.2f)', ...
+                        sum(rel), numel(rel), efSimRel.Value, median(rr, 'omitnan'));
+                otherwise
+                    rel = all(isfinite(V), 2);
+                    relTxt = sprintf('all %d cells with a tuning vector', sum(rel));
             end
             sim = pairSimilarity(Vz, tI, cI, ddSimMetric.Value);
+            sim(~rel(tI) | ~rel(cI)) = NaN;
+            bandEdges = parseBands(efBands.Value, rad);
+            dlg.Message = 'Similarity statistics ...';
+            simRes = analyzeSimilarity(infl, sim, dst, noise, tid, bandEdges, dbin, nPerm, useNoise);
+            if exist('fitlme', 'file') > 0 && license('test', 'Statistics_Toolbox')
+                lmeSimTxt = fitSimilarityLme(infl, sim, dbin, noise, tid, useNoise);
+            end
         end
 
         infRes = struct('pairs', table(tI, cI, bl, tid, infl, dst, pcat, ...
@@ -1280,9 +1339,14 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
             'sameMinusOther', dRaw, 'pPerm', pRaw, 'sameMinusOtherDistCorr', dRes, 'pPermDistCorr', pRes, ...
             'nTargets', nT, 'type', typ, 'trials', trialSel, 'metric', ddInfMetric.Value, ...
             'exclusionRadius_um', rad, 'pixelSize_um', pxs, 'similarityConditions', {simNames});
-        if ~isempty(sim), infRes.pairs.similarity = sim; end
+        if ~isempty(sim)
+            infRes.pairs.similarity = sim;
+            infRes.similarity = simRes;
+            infRes.similarityReliability = relTxt;
+        end
+        if useNoise, infRes.pairs.noiseCorr = noise; end
 
-        drawInfluence(infl, dst, pcat, tI, cI, L, labNames, edges, dbin, sim, dRaw, pRaw, pRes);
+        drawInfluence(infl, dst, pcat, tI, cI, L, labNames, edges, dbin, sim, dRaw, pRaw, pRes, simRes);
 
         % ---- text summary
         u = '(um)';  if pxs == 1, u = '(px)'; end
@@ -1301,11 +1365,8 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
             sprintf('  raw:               %+.4f, p = %.3g', dRaw, pRaw), ...
             sprintf('  distance-corrected: %+.4f, p = %.3g', dRes, pRes)}];
         if ~isempty(lmeTxt), txt = [txt, {''}, lmeTxt]; end
-        if ~isempty(sim)
-            okS = isfinite(sim);
-            rr = corrcoef(sim(okS), infl(okS));
-            txt = [txt, {'', sprintf('Similarity (%s, %d conditions): r(influence, similarity) = %.3f', ...
-                ddSimMetric.Value, size(V, 2), rr(1, 2))}];
+        if ~isempty(simRes)
+            txt = [txt, similarityText(simRes, ddSimMetric.Value, size(V, 2), relTxt, useNoise, nPerm), lmeSimTxt];
         end
         if ~isempty(notes), txt = [txt, {'', 'Notes:'}, notes]; end
         taInf.Value = txt;
@@ -1313,7 +1374,7 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         clear cleanupObj
     end
 
-    function drawInfluence(infl, dst, pcat, tI, cI, L, labNames, edges, dbin, sim, dRaw, pRaw, pRes)
+    function drawInfluence(infl, dst, pcat, tI, cI, L, labNames, edges, dbin, sim, dRaw, pRaw, pRes, simRes)
         nLab = numel(labNames);
         col = [0.8 0.15 0.15; 0.15 0.35 0.75; 0.55 0.55 0.55];
 
@@ -1391,26 +1452,72 @@ setStatus(sprintf('%d blocks found in %s. %s Select a block to load it.', numel(
         legend(ax, hs, {'same barrel', 'other barrel', 'unassigned cells'}, 'Box', 'off', 'Location', 'best');
         title(ax, 'Influence vs distance (mean \pm SEM per bin)', 'FontWeight', 'normal');
 
-        % 4) influence vs tuning similarity
+        % 4) influence vs tuning similarity, per distance band
         ax = axInfSim;  cla(ax);  legend(ax, 'off');
-        if isempty(sim)
-            text(ax, 0.5, 0.5, {'Select 2 or more conditions under', '"Tuning similarity" to see this plot.'}, ...
-                'Units', 'normalized', 'HorizontalAlignment', 'center');
+        ax2 = axInfSlope;  cla(ax2);
+        ax3 = axInfSimDist;  cla(ax3);
+        if isempty(sim) || isempty(simRes)
+            for a = [ax ax2 ax3]
+                text(a, 0.5, 0.5, {'Select 2 or more conditions under', '"Tuning similarity" to see this plot.'}, ...
+                    'Units', 'normalized', 'HorizontalAlignment', 'center');
+            end
             return
         end
+        nB = numel(simRes.bandLabels);
+        bc = parula(nB + 2);  bc = bc(1:nB, :);
         se2 = -1:0.2:1;
         [~, sb] = histc(sim, se2); %#ok<HISTC>
-        sb(sb == numel(se2)) = numel(se2) - 1;           % include sim == 1 in the last bin
-        okb = sb > 0 & isfinite(infl);
-        [m, e] = binStats(infl(okb), sb(okb), numel(se2) - 1);
+        sb(sb == numel(se2)) = numel(se2) - 1;
         hold(ax, 'on');
-        shadedTrace(ax, se2(1:end-1) + 0.1, m, e, [0.2 0.2 0.2]);
+        hs = gobjects(0);
+        for k = 1:nB
+            okb = sb > 0 & isfinite(infl) & simRes.band == k;
+            [m, e] = binStats(infl(okb), sb(okb), numel(se2) - 1);
+            hs(end+1) = shadedTrace(ax, se2(1:end-1) + 0.1, m, e, bc(k, :)); %#ok<AGROW>
+        end
         yline(ax, 0, 'k:');
         hold(ax, 'off');
         ax.XLim = [-1 1];
-        xlabel(ax, 'Target-cell tuning similarity');
-        ylabel(ax, 'Influence');
-        title(ax, 'Influence vs tuning similarity (all pairs, mean \pm SEM)', 'FontWeight', 'normal');
+        xlabel(ax, 'Target-cell tuning similarity');  ylabel(ax, 'Influence');
+        legend(ax, hs, strcat('dist', {' '}, simRes.bandLabels), 'Box', 'off', 'Location', 'best');
+        title(ax, 'Influence vs similarity, per distance band', 'FontWeight', 'normal');
+
+        % 5) per-target slopes (influence per unit similarity)
+        mu = [simRes.overall.mean, simRes.bands.mean];
+        er = [simRes.overall.sem, simRes.bands.sem];
+        pv = [simRes.overall.pT, simRes.bands.pT];
+        nn = [simRes.overall.n, simRes.bands.n];
+        hold(ax2, 'on');
+        bh = bar(ax2, 1:numel(mu), mu, 'FaceColor', 'flat');
+        bh.CData = [0.3 0.3 0.3; bc];
+        errorbar(ax2, 1:numel(mu), mu, er, 'k.', 'LineStyle', 'none');
+        yline(ax2, 0, 'k:');
+        yl = ax2.YLim;
+        for k = 1:numel(mu)
+            text(ax2, k, yl(2), sprintf('p=%.2g\nn=%d', pv(k), nn(k)), 'HorizontalAlignment', 'center', ...
+                'VerticalAlignment', 'top', 'FontSize', 8);
+        end
+        hold(ax2, 'off');
+        ax2.XTick = 1:numel(mu);
+        ax2.XTickLabel = [{'all (dist-adj.)'}, strcat('dist', {' '}, simRes.bandLabels)];
+        ax2.XTickLabelRotation = 20;
+        ylabel(ax2, 'Slope: influence / similarity');
+        title(ax2, sprintf('Per-target slopes (mean \\pm SEM); shuffle p = %.3g', simRes.shuffle.p), ...
+            'FontWeight', 'normal');
+
+        % 6) similarity vs distance (the confound)
+        okd = isfinite(sim);
+        [m, e] = binStats(sim(okd), dbin(okd), numel(edges) - 1);
+        hold(ax3, 'on');
+        shadedTrace(ax3, edges(1:end-1) + diff(edges) / 2, m, e, [0.2 0.2 0.2]);
+        for k = 2:numel(simRes.bandEdges) - 1
+            xline(ax3, simRes.bandEdges(k), ':', 'Color', [0.5 0.5 0.5]);
+        end
+        hold(ax3, 'off');
+        if efPx.Value == 1, xlabel(ax3, 'Distance from target (px)'); else, xlabel(ax3, 'Distance from target (\mum)'); end
+        ylabel(ax3, 'Tuning similarity');
+        title(ax3, sprintf('Similarity vs distance (r = %.2f): the confound', simRes.rSimDist), ...
+            'FontWeight', 'normal');
     end
 
 %% ================================================================== nested: ANOVA
@@ -2682,6 +2789,179 @@ if strcmp(metric, 'pearson')
     A = A - mean(A, 2);  C = C - mean(C, 2);
 end
 s = sum(A .* C, 2) ./ (sqrt(sum(A.^2, 2)) .* sqrt(sum(C.^2, 2)));
+end
+
+function NC = noiseCorr(X)
+% Pearson correlation between cells (rows) across trials (columns).
+Xc = X - mean(X, 2, 'omitnan');
+Xc(~isfinite(Xc)) = 0;
+sd = sqrt(sum(Xc.^2, 2));
+NC = (Xc * Xc') ./ (sd * sd');
+NC(sd == 0, :) = NaN;
+NC(:, sd == 0) = NaN;
+end
+
+function edges = parseBands(str, rad)
+v = str2num(str); %#ok<ST2NM>
+v = sort(v(isfinite(v) & v > rad));
+edges = [rad, v(:)', Inf];
+end
+
+function s = analyzeSimilarity(infl, sim, dst, noise, tid, bandEdges, dbin, nPerm, useNoise)
+% Does target-cell tuning similarity predict influence beyond distance?
+ok = isfinite(infl) & isfinite(sim) & dbin > 0;
+if useNoise, ok = ok & isfinite(noise); end
+nB = numel(bandEdges) - 1;
+[~, band] = histc(dst, bandEdges); %#ok<HISTC>
+band(band < 1 | band > nB) = NaN;
+s.band = band;
+s.bandEdges = bandEdges;
+s.bandLabels = cell(1, nB);
+for k = 1:nB
+    if isinf(bandEdges(k + 1))
+        s.bandLabels{k} = sprintf('>%g', bandEdges(k));
+    else
+        s.bandLabels{k} = sprintf('%g-%g', bandEdges(k), bandEdges(k + 1));
+    end
+end
+targets = unique(tid(ok));
+nT = numel(targets);
+slopes = nan(nT, 1);
+bandSlopes = nan(nT, nB);
+ws = warning('off', 'all');
+for i = 1:nT
+    r = ok & tid == targets(i);
+    y = infl(r);  x = sim(r);
+    if sum(r) >= 10 && var(x) > 0
+        [~, ~, lv] = unique(dbin(r));
+        D = full(sparse(1:sum(r), lv, 1));
+        X = [ones(sum(r), 1), x, D(:, 2:end)];
+        if useNoise, X = [X, noise(r)]; end %#ok<AGROW>
+        b = X \ y;
+        slopes(i) = b(2);
+    end
+    for k = 1:nB
+        rk = r & band == k;
+        if sum(rk) >= 8 && var(sim(rk)) > 0
+            [~, ~, lv] = unique(dbin(rk));      % distance bins inside the band too
+            D = full(sparse(1:sum(rk), lv, 1));
+            X = [ones(sum(rk), 1), sim(rk), D(:, 2:end)];
+            if useNoise, X = [X, noise(rk)]; end %#ok<AGROW>
+            b = X \ infl(rk);
+            bandSlopes(i, k) = b(2);
+        end
+    end
+end
+warning(ws);
+s.targets = targets;
+s.slopes = slopes;
+s.bandSlopes = bandSlopes;
+s.overall = slopeTest(slopes);
+bt = arrayfun(@(k) slopeTest(bandSlopes(:, k)), 1:nB);
+for f = fieldnames(bt)'
+    s.bands.(f{1}) = [bt.(f{1})];
+end
+% distance-preserving shuffle: permute similarity within each target x distance bin
+y = infl(ok);  x = sim(ok);
+[~, ~, gi] = unique([tid(ok) dbin(ok)], 'rows');
+gmy = accumarray(gi, y, [], @mean);
+gmx = accumarray(gi, x, [], @mean);
+ry = y - gmy(gi);
+rx = x - gmx(gi);
+den = sum(rx.^2);
+s.shuffle.beta = sum(ry .* rx) / den;
+s.shuffle.rPartial = sum(ry .* rx) / sqrt(sum(ry.^2) * den);
+s.shuffle.p = NaN;
+if nPerm >= 1 && den > 0
+    st = rng;  rng(1);
+    [~, o0] = sort(gi);
+    bp = zeros(nPerm, 1);
+    for k = 1:nPerm
+        [~, o1] = sort(gi + 0.5 * rand(size(gi)));
+        rxp = rx;
+        rxp(o0) = rx(o1);
+        bp(k) = sum(ry .* rxp) / den;
+    end
+    rng(st);
+    s.shuffle.p = (1 + sum(abs(bp) >= abs(s.shuffle.beta))) / (1 + nPerm);
+end
+s.nPairs = sum(ok);
+cc = corrcoef(sim(isfinite(sim)), dst(isfinite(sim)));
+s.rSimDist = cc(1, 2);
+s.rSimNoise = NaN;
+if useNoise
+    o2 = isfinite(sim) & isfinite(noise);
+    cc = corrcoef(sim(o2), noise(o2));
+    s.rSimNoise = cc(1, 2);
+end
+end
+
+function r = slopeTest(sl)
+% One-sample t-test and sign test of per-target slopes against 0.
+sl = sl(isfinite(sl));
+n = numel(sl);
+r = struct('mean', NaN, 'sem', NaN, 'n', n, 'pT', NaN, 'pSign', NaN, 'nPos', sum(sl > 0));
+if n < 2, return; end
+r.mean = mean(sl);
+r.sem = std(sl) / sqrt(n);
+t = r.mean / r.sem;
+if isfinite(t)
+    r.pT = betainc((n - 1) / ((n - 1) + t^2), (n - 1) / 2, 0.5);
+end
+k = min(sum(sl > 0), sum(sl < 0));
+m = sum(sl ~= 0);
+if m > 0
+    if k >= m, cdf = 1; else, cdf = betainc(0.5, m - k, k + 1); end
+    r.pSign = min(1, 2 * cdf);
+end
+end
+
+function txt = similarityText(s, metric, nCond, relTxt, useNoise, nPerm)
+cov = 'distance bins';
+if useNoise, cov = 'distance bins + noise correlation'; end
+txt = {'', sprintf('--- Tuning similarity (%s, %d conditions) ---', metric, nCond), ...
+    ['Cells: ' relTxt], sprintf('Pairs used: %d, targets: %d', s.nPairs, numel(s.targets)), ...
+    sprintf('r(similarity, distance) = %.3f', s.rSimDist)};
+if useNoise
+    txt{end+1} = sprintf('r(similarity, noise corr) = %.3f', s.rSimNoise);
+end
+txt = [txt, {'', sprintf('Per-target slope of influence on similarity (covariates: %s):', cov), ...
+    sprintf('  all distances: %+.4f +/- %.4f, n=%d, t-test p=%.3g, sign test p=%.3g (%d positive)', ...
+    s.overall.mean, s.overall.sem, s.overall.n, s.overall.pT, s.overall.pSign, s.overall.nPos)}];
+for k = 1:numel(s.bandLabels)
+    txt{end+1} = sprintf('  dist %-9s %+.4f +/- %.4f, n=%d, t p=%.3g, sign p=%.3g', s.bandLabels{k}, ...
+        s.bands.mean(k), s.bands.sem(k), s.bands.n(k), s.bands.pT(k), s.bands.pSign(k)); %#ok<AGROW>
+end
+txt = [txt, {'', sprintf('Shuffle within target x distance bin (%d): slope %+.4f, partial r %.3f, p = %.3g', ...
+    nPerm, s.shuffle.beta, s.shuffle.rPartial, s.shuffle.p)}];
+end
+
+function txt = fitSimilarityLme(infl, sim, dbin, noise, tid, useNoise)
+ok = isfinite(infl) & isfinite(sim) & dbin > 0;
+if useNoise, ok = ok & isfinite(noise); end
+tbl = table(infl(ok), sim(ok), categorical(dbin(ok)), noise(ok), categorical(tid(ok)), ...
+    'VariableNames', {'influence', 'similarity', 'distbin', 'noise', 'target'});
+fixedPart = 'influence ~ similarity + distbin';
+if useNoise, fixedPart = [fixedPart ' + noise']; end
+txt = {};
+forms = {[fixedPart ' + (1 + similarity | target)'], [fixedPart ' + (1 | target)']};
+for f = 1:2
+    try
+        lme = fitlme(tbl, forms{f});
+        co = lme.Coefficients;
+        r = find(strcmp(co.Name, 'similarity'));
+        txt = {'', ['fitlme: ' forms{f}], sprintf('  similarity: %+.4f +/- %.4f (SE), p = %.3g', ...
+            co.Estimate(r), co.SE(r), co.pValue(r))};
+        if useNoise
+            r = find(strcmp(co.Name, 'noise'));
+            txt{end+1} = sprintf('  noise corr: %+.4f +/- %.4f (SE), p = %.3g', ...
+                co.Estimate(r), co.SE(r), co.pValue(r)); %#ok<AGROW>
+        end
+        return
+    catch err
+        txt = {'', ['fitlme failed: ' err.message]};
+    end
+end
 end
 
 function [m, e] = binStats(v, bin, nBins)
