@@ -48,7 +48,8 @@ xy = [];  fov = 512;
 EXC = [0.80 0.15 0.15];  INH = [0.15 0.35 0.75];  GRY = [0.75 0.75 0.75];
 
 %% ------------------------------------------------------------------ layout
-fig = uifigure('Name', 'MSS figures', 'Position', [30 40 1600 940]);
+scr = get(groot, 'ScreenSize');                       % open no larger than the screen
+fig = uifigure('Name', 'MSS figures', 'Position', [30 40 min(1600, scr(3) - 60) min(940, scr(4) - 80)]);
 mainGrid = uigridlayout(fig, [1 2]);
 mainGrid.ColumnWidth = {310, '1x'};
 mainGrid.Padding = [4 4 4 4];
@@ -109,7 +110,7 @@ tabs.Layout.Column = 2;
 % ---- Whisker tab
 tabW = uitab(tabs, 'Title', 'Whisker');
 gW = uigridlayout(tabW, [2 1]);  gW.RowHeight = {30, '1x'};
-gWc = ctlRow(gW, {'Puff block', 210, 'Example cell (0 = auto)', 60, 'Exclude trials', 110, ...
+gWc = ctlRow(gW, {'Puff block', '1x', 'Example cell (0 = auto)', 60, 'Exclude trials', 110, ...
     'Map metric', 170, '', 90});
 ddWBlock = uidropdown(gWc, 'Items', {'-'});                          ddWBlock.Layout.Column = 2;
 efWCell = uieditfield(gWc, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
@@ -125,7 +126,7 @@ pnlW = uipanel(gW, 'BackgroundColor', 'w', 'BorderType', 'none');
 % ---- DMD tab
 tabD = uitab(tabs, 'Title', 'DMD');
 gD = uigridlayout(tabD, [2 1]);  gD.RowHeight = {30, '1x'};
-gDc = ctlRow(gD, {'DMD block', 210, 'Example roi 1 / roi 2 (0 = auto)', 120, 'Map metric', 170, '', 90});
+gDc = ctlRow(gD, {'DMD block', '1x', 'Example roi 1 / roi 2 (0 = auto)', 120, 'Map metric', 170, '', 90});
 ddDBlock = uidropdown(gDc, 'Items', {'-'});                          ddDBlock.Layout.Column = 2;
 gDex = uigridlayout(gDc, [1 2]);  gDex.Padding = [0 0 0 0];  gDex.Layout.Column = 4;
 efDCell1 = uieditfield(gDex, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
@@ -139,7 +140,7 @@ pnlD = uipanel(gD, 'BackgroundColor', 'w', 'BorderType', 'none');
 % ---- Whisker vs DMD tab
 tabC = uitab(tabs, 'Title', 'Whisker vs DMD');
 gC = uigridlayout(tabC, [2 1]);  gC.RowHeight = {30, '1x'};
-gCc = ctlRow(gC, {'Whisker A', 190, 'Whisker B', 190, 'DMD block', 190, ...
+gCc = ctlRow(gC, {'Whisker A', '1x', 'Whisker B', '1x', 'DMD block', '1x', ...
     'Example cell (0 = auto)', 60, '', 90});
 ddCA = uidropdown(gCc, 'Items', {'-'});   ddCA.Layout.Column = 2;
 ddCB = uidropdown(gCc, 'Items', {'-'});   ddCB.Layout.Column = 4;
@@ -155,7 +156,7 @@ pnlC = uipanel(gC, 'BackgroundColor', 'w', 'BorderType', 'none');
 % ---- SLM tab
 tabS = uitab(tabs, 'Title', 'SLM');
 gS = uigridlayout(tabS, [2 2]);  gS.RowHeight = {30, '1x'};  gS.ColumnWidth = {170, '1x'};
-gSc = ctlRow(gS, {'Example target (0 = auto)', 60, 'Matrix / map metric', 170, '', 90, '', 330});
+gSc = ctlRow(gS, {'Example target (0 = auto)', 60, 'Matrix / map metric', 170, '', 90, '', '1x'});
 gSc.Layout.Column = [1 2];
 efSCell = uieditfield(gSc, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
 efSCell.Layout.Column = 2;
@@ -179,7 +180,7 @@ pnlS.Layout.Row = 2;  pnlS.Layout.Column = 2;
 % ---- SLM + DMD tab (DMDcellseries)
 tabSD = uitab(tabs, 'Title', 'SLM + DMD');
 gSD = uigridlayout(tabSD, [2 1]);  gSD.RowHeight = {30, '1x'};
-gSDc = ctlRow(gSD, {'Example target (0 = auto)', 60, 'Example DMD pattern', 150, ...
+gSDc = ctlRow(gSD, {'Example target (0 = auto)', 60, 'Example DMD pattern', '1x', ...
     'Exclude cells within (px)', 60, '', 90});
 efSDCell = uieditfield(gSDc, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
 efSDCell.Layout.Column = 2;
@@ -192,17 +193,17 @@ pnlSD = uipanel(gSD, 'BackgroundColor', 'w', 'BorderType', 'none');
 
 % ---- DMD tuning vs responders tab
 tabTN = uitab(tabs, 'Title', 'DMD tuning');
-gTN = uigridlayout(tabTN, [2 1]);  gTN.RowHeight = {30, '1x'};
-gTNc = ctlRow(gTN, {'Tuning from', 260, '|index| >=', 45, '', 175, '', 160, '', 205, ...
-    'Exclude within (px)', 45, '', 90});
+gTN = uigridlayout(tabTN, [3 1]);  gTN.RowHeight = {30, 30, '1x'};   % two control rows, so they fit
+gTNc = ctlRow(gTN, {'Tuning from', '1x', '|index| >=', 50, '', 220, '', 90});
 ddTNSrc = uidropdown(gTNc, 'Items', {'-'});   ddTNSrc.Layout.Column = 2;
 efTNThr = uieditfield(gTNc, 'numeric', 'Value', 0.3, 'Limits', [0 1]);   efTNThr.Layout.Column = 4;
 cbTNSig = uicheckbox(gTNc, 'Text', 'and responsive to roi 1 or 2', 'Value', true);   cbTNSig.Layout.Column = 6;
-cbTNAct = uicheckbox(gTNc, 'Text', 'Activated targets only', 'Value', true);   cbTNAct.Layout.Column = 8;
-cbTNDC = uicheckbox(gTNc, 'Text', 'Also DMDcellseries (no DMD)', 'Value', true);   cbTNDC.Layout.Column = 10;
-efTNRad = uieditfield(gTNc, 'numeric', 'Value', 25, 'Limits', [0 1000]);   efTNRad.Layout.Column = 12;
 b = uibutton(gTNc, 'Text', 'Update', 'FontWeight', 'bold', 'ButtonPushedFcn', @(~,~) updateTN());
-b.Layout.Column = 14;
+b.Layout.Column = 8;
+gTNc2 = ctlRow(gTN, {'', 180, '', 220, 'Exclude cells within (px)', 50, '', '1x'});
+cbTNAct = uicheckbox(gTNc2, 'Text', 'Activated targets only', 'Value', true);   cbTNAct.Layout.Column = 2;
+cbTNDC = uicheckbox(gTNc2, 'Text', 'Also DMDcellseries (no-DMD trials)', 'Value', true);   cbTNDC.Layout.Column = 4;
+efTNRad = uieditfield(gTNc2, 'numeric', 'Value', 25, 'Limits', [0 1000]);   efTNRad.Layout.Column = 6;
 pnlTN = uipanel(gTN, 'BackgroundColor', 'w', 'BorderType', 'none');
 
 openFolder(dataDir);
@@ -306,7 +307,11 @@ openFolder(dataDir);
         %                                   -1 - bi a DMDcellseries block, its no-SLM (DMD-only) trials;
         %                                   -1      all good DMDcellseries blocks pooled
         df = find(strcmp({blocks.type}, 'DMD'));
-        items = strcat({blocks(df).name}, arrayfun(@(k) aomText(blocks(k).base), df, 'UniformOutput', false));
+        names = {blocks.name};
+        items = cell(1, 0);                         % stays 1 x 0 when a day has no DMD blocks
+        for k = df
+            items{end+1} = [names{k} aomText(blocks(k).base)]; %#ok<AGROW>
+        end
         data = df;
         dc = goodBlocks('DMDcellseries');
         for k = dc
@@ -392,18 +397,33 @@ openFolder(dataDir);
     end
 
     function lab = whiskerLabels(pf)
-        % 'short whisker' / 'long whisker' from the log notes; repeats inherit
-        lab = cell(1, numel(pf));
+        % 'short whisker' / 'long whisker' from the log notes. Repeats inherit the previous
+        % block's whisker, following every puff block in the log in recording order, also
+        % those not in the folder (e.g. puff 00004 'Repeat of previous trial' after 00001-3).
+        ks = keys(logNotes);
+        nums = [];  bases = {};
+        for k = 1:numel(ks)
+            tok = regexp(ks{k}, '_puff_(\d+)$', 'tokens', 'once');
+            if ~isempty(tok), nums(end+1) = str2double(tok{1}); bases{end+1} = ks{k}; end %#ok<AGROW>
+        end
+        [~, o] = sort(nums);
+        chain = containers.Map('KeyType', 'char', 'ValueType', 'char');
         cur = '';
-        for k = 1:numel(pf)
-            nt = '';
-            if isKey(logNotes, blocks(pf(k)).base), nt = lower(logNotes(blocks(pf(k)).base)); end
+        for k = o
+            nt = lower(logNotes(bases{k}));
             if contains(nt, 'longer') || contains(nt, 'long whisker')
                 cur = 'long whisker';
             elseif contains(nt, 'shorter') || contains(nt, 'short whisker')
                 cur = 'short whisker';
             end
-            if isempty(cur), lab{k} = 'puff'; else, lab{k} = cur; end
+            chain(bases{k}) = cur;
+        end
+        lab = cell(1, numel(pf));
+        for k = 1:numel(pf)
+            lab{k} = 'puff';
+            if isKey(chain, blocks(pf(k)).base) && ~isempty(chain(blocks(pf(k)).base))
+                lab{k} = chain(blocks(pf(k)).base);
+            end
         end
     end
 
@@ -1794,6 +1814,23 @@ finishFigure(parent, o);
 end
 
 %% ====================================================================== figure helpers
+function excl = parseExclusions(lines)
+% One line per block type: "<type> <block numbers> % note", e.g.
+%   DMDcellseries 1 2 % DMD laser issues
+%   cellseries 10:13 % dropped packets
+excl = struct('type', {}, 'nums', {});
+if ischar(lines), lines = cellstr(lines); end
+for i = 1:numel(lines)
+    ln = strtrim(regexprep(char(lines{i}), '%.*$', ''));
+    if isempty(ln), continue; end
+    tok = regexp(ln, '^(\S+)\s+(.+)$', 'tokens', 'once');
+    if isempty(tok), continue; end
+    nums = str2num(tok{2}); %#ok<ST2NM>
+    if isempty(nums) || ~isnumeric(nums), continue; end
+    excl(end+1) = struct('type', tok{1}, 'nums', nums(:)'); %#ok<AGROW>
+end
+end
+
 function M = catTrials(Rs, bis, trialCol)
 % responses of the trials listed in trialCol{b} for every block b, side by side
 M = [];
