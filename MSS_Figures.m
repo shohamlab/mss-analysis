@@ -41,8 +41,9 @@ end
 dataDir = stripSep(char(dataDir));
 
 blocks = [];  logNotes = [];  cellLoc = [];  roi = [];  roiMsg = '';
+excl = struct('type', {}, 'nums', {});           % excluded blocks (mss_exclusions.txt)
 cache = struct('key', {}, 'B', {});
-figData = struct('whisker', [], 'dmd', [], 'compare', [], 'slm', []);
+figData = struct('whisker', [], 'dmd', [], 'compare', [], 'slm', [], 'slmdmd', [], 'tuning', []);
 xy = [];  fov = 512;
 EXC = [0.80 0.15 0.15];  INH = [0.15 0.35 0.75];  GRY = [0.75 0.75 0.75];
 
@@ -59,6 +60,10 @@ rowH = {};
 addHeader('Data');
 lblDir = addWide(uilabel(ctl, 'Text', '', 'WordWrap', 'on', 'FontSize', 11), 34);
 addWide(uibutton(ctl, 'Text', 'Change experiment-day folder...', 'ButtonPushedFcn', @(~,~) changeFolder()));
+addWide(uilabel(ctl, 'Text', 'Excluded blocks (type numbers % note), saved to mss_exclusions.txt:', ...
+    'WordWrap', 'on', 'FontSize', 11), 30);
+taExcl = addWide(uitextarea(ctl, 'Value', {''}, 'FontName', 'Consolas', 'FontSize', 10, ...
+    'ValueChangedFcn', @(~,~) exclusionsChanged()), 54);
 
 addHeader('Processing (all figures)');
 efFs    = addField('Frame rate (Hz)', numField(30, [0.1 1000]));
@@ -171,6 +176,35 @@ cbSType = uicheckbox(gSl, 'Text', 'DMDcellseries (no-DMD trials)', 'Value', fals
 pnlS = uipanel(gS, 'BackgroundColor', 'w', 'BorderType', 'none');
 pnlS.Layout.Row = 2;  pnlS.Layout.Column = 2;
 
+% ---- SLM + DMD tab (DMDcellseries)
+tabSD = uitab(tabs, 'Title', 'SLM + DMD');
+gSD = uigridlayout(tabSD, [2 1]);  gSD.RowHeight = {30, '1x'};
+gSDc = ctlRow(gSD, {'Example target (0 = auto)', 60, 'Example DMD pattern', 150, ...
+    'Exclude cells within (px)', 60, '', 90});
+efSDCell = uieditfield(gSDc, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
+efSDCell.Layout.Column = 2;
+ddSDPat = uidropdown(gSDc, 'Items', {'auto (target''s ROI)', 'DMD roi 1', 'DMD roi 2'}, 'ItemsData', [0 2 3]);
+ddSDPat.Layout.Column = 4;
+efSDRad = uieditfield(gSDc, 'numeric', 'Value', 25, 'Limits', [0 1000]);   efSDRad.Layout.Column = 6;
+b = uibutton(gSDc, 'Text', 'Update', 'FontWeight', 'bold', 'ButtonPushedFcn', @(~,~) updateSD());
+b.Layout.Column = 8;
+pnlSD = uipanel(gSD, 'BackgroundColor', 'w', 'BorderType', 'none');
+
+% ---- DMD tuning vs responders tab
+tabTN = uitab(tabs, 'Title', 'DMD tuning');
+gTN = uigridlayout(tabTN, [2 1]);  gTN.RowHeight = {30, '1x'};
+gTNc = ctlRow(gTN, {'Tuning from', 260, '|index| >=', 45, '', 175, '', 160, '', 205, ...
+    'Exclude within (px)', 45, '', 90});
+ddTNSrc = uidropdown(gTNc, 'Items', {'-'});   ddTNSrc.Layout.Column = 2;
+efTNThr = uieditfield(gTNc, 'numeric', 'Value', 0.3, 'Limits', [0 1]);   efTNThr.Layout.Column = 4;
+cbTNSig = uicheckbox(gTNc, 'Text', 'and responsive to roi 1 or 2', 'Value', true);   cbTNSig.Layout.Column = 6;
+cbTNAct = uicheckbox(gTNc, 'Text', 'Activated targets only', 'Value', true);   cbTNAct.Layout.Column = 8;
+cbTNDC = uicheckbox(gTNc, 'Text', 'Also DMDcellseries (no DMD)', 'Value', true);   cbTNDC.Layout.Column = 10;
+efTNRad = uieditfield(gTNc, 'numeric', 'Value', 25, 'Limits', [0 1000]);   efTNRad.Layout.Column = 12;
+b = uibutton(gTNc, 'Text', 'Update', 'FontWeight', 'bold', 'ButtonPushedFcn', @(~,~) updateTN());
+b.Layout.Column = 14;
+pnlTN = uipanel(gTN, 'BackgroundColor', 'w', 'BorderType', 'none');
+
 openFolder(dataDir);
 
 %% ================================================================== layout helpers
@@ -228,14 +262,15 @@ openFolder(dataDir);
         logNotes = parseLog(dataDir);
         cellLoc = loadCellLoc(dataDir);
         [roi, roiMsg] = loadDmdRois(dataDir, cellLoc);
+        loadExclusions();
         cache = struct('key', {}, 'B', {});
-        figData = struct('whisker', [], 'dmd', [], 'compare', [], 'slm', []);
+        figData = struct('whisker', [], 'dmd', [], 'compare', [], 'slm', [], 'slmdmd', [], 'tuning', []);
         xy = [];
         fig.Name = ['MSS figures  -  ' dataDir];
         lblDir.Text = dataDir;
         efOut.Value = fullfile(dataDir, 'figures');
         populateControls();
-        for p = [pnlW pnlD pnlC pnlS], delete(p.Children); end
+        for p = [pnlW pnlD pnlC pnlS pnlSD pnlTN], delete(p.Children); end
         setStatus(sprintf('%d blocks found. %s Press Update in a tab.', numel(blocks), roiMsg));
     end
 
@@ -257,9 +292,27 @@ openFolder(dataDir);
         setDD(ddCB, pf, strcat(names(pf), ' (', lab, ')'), iB);
         df = find(strcmp({blocks.type}, 'DMD'));
         aom = arrayfun(@(k) aomText(blocks(k).base), df, 'UniformOutput', false);
-        setDD(ddDBlock, df, strcat(names(df), aom), 1);
         setDD(ddCD, df, strcat(names(df), aom), 1);
+        [srcItems, srcData] = dmdSourceItems();
+        for dd = [ddDBlock ddTNSrc]
+            dd.Items = srcItems;  dd.ItemsData = srcData;  dd.Value = srcData(1);
+        end
         populateSLMBlocks();
+    end
+
+    function [items, data] = dmdSourceItems()
+        % DMD-only blocks (one at a time) and, if present, the no-SLM trials of the good
+        % DMDcellseries blocks pooled (data -1)
+        df = find(strcmp({blocks.type}, 'DMD'));
+        items = strcat({blocks(df).name}, arrayfun(@(k) aomText(blocks(k).base), df, 'UniformOutput', false));
+        data = df;
+        dc = goodBlocks('DMDcellseries');
+        if ~isempty(dc)
+            items{end+1} = sprintf('DMDcellseries pooled (blocks %s; no-SLM trials)', ...
+                strjoin(arrayfun(@(k) sprintf('%d', blocks(k).num), dc, 'UniformOutput', false), ','));
+            data(end+1) = -1;
+        end
+        if isempty(data), items = {'(no DMD trials in this folder)'}; data = 0; end
     end
 
     function setDD(dd, idx, items, sel)
@@ -275,8 +328,50 @@ openFolder(dataDir);
         idx = find(strcmp({blocks.type}, typ));
         lbSBlocks.Items = {blocks(idx).name};
         lbSBlocks.ItemsData = idx;
-        bad = droppedPacketBlocks(typ);
-        lbSBlocks.Value = idx(~ismember([blocks(idx).num], bad));
+        lbSBlocks.Value = idx(~arrayfun(@isExcluded, idx));
+    end
+
+    function loadExclusions()
+        f = fullfile(dataDir, 'mss_exclusions.txt');
+        if isfile(f)
+            lines = splitlines(string(fileread(f)));
+            lines = cellstr(lines(strlength(strtrim(lines)) > 0));
+        else                                   % nothing saved yet: suggest what the log flags
+            lines = {};
+            for typ = {'cellseries', 'DMDcellseries'}
+                bad = droppedPacketBlocks(typ{1});
+                if ~isempty(bad)
+                    lines{end+1} = sprintf('%s %s %% dropped packets (experiment log)', typ{1}, ...
+                        num2str(unique(bad))); %#ok<AGROW>
+                end
+            end
+        end
+        if isempty(lines), lines = {''}; end
+        taExcl.Value = lines;
+        excl = parseExclusions(lines);
+    end
+
+    function exclusionsChanged()
+        excl = parseExclusions(taExcl.Value);
+        try
+            fid = fopen(fullfile(dataDir, 'mss_exclusions.txt'), 'w');
+            fprintf(fid, '%s\n', taExcl.Value{:});
+            fclose(fid);
+        catch
+        end
+        populateControls();
+        settingsChanged();
+        setStatus(sprintf('Exclusions saved: %s', strjoin(arrayfun(@(e) sprintf('%s %s', e.type, ...
+            mat2str(e.nums)), excl, 'UniformOutput', false), '; ')));
+    end
+
+    function tf = isExcluded(bi)
+        tf = any(arrayfun(@(e) strcmpi(e.type, blocks(bi).type) && ismember(blocks(bi).num, e.nums), excl));
+    end
+
+    function idx = goodBlocks(typ)
+        idx = find(strcmp({blocks.type}, typ));
+        idx = idx(~arrayfun(@isExcluded, idx));
     end
 
     function bad = droppedPacketBlocks(typ)
@@ -344,7 +439,7 @@ openFolder(dataDir);
     end
 
     function settingsChanged()
-        figData = struct('whisker', [], 'dmd', [], 'compare', [], 'slm', []);
+        figData = struct('whisker', [], 'dmd', [], 'compare', [], 'slm', [], 'slmdmd', [], 'tuning', []);
         setStatus('Settings changed: press Update in a tab to recompute.');
     end
 
@@ -372,6 +467,63 @@ openFolder(dataDir);
 
     function busy = startBusy(msg)
         busy = uiprogressdlg(fig, 'Title', 'Figure', 'Message', msg, 'Indeterminate', 'on');
+    end
+
+%% ================================================================== pooled trials
+    function G = gatherTrials(bis, stimLabel, ctrlLabel, P)
+        % stimulus and control trial responses of one condition pair, pooled over blocks
+        G = struct('stim', [], 'ctrl', [], 'bad', [], 'P', [], 't', [], ...
+            'parts', struct('bi', {}, 'R', {}, 'trials', {}, 'ctrlTrials', {}, 'cs', {}, 'cc', {}));
+        for bi = bis(:)'
+            Bk = getBlock(bi);
+            C = buildConditions(Bk, 'SLM + DMD', blocks(bi).type);
+            R = computeResponses(Bk, C, P);
+            cs = find(strcmp(C.labels, stimLabel), 1);
+            cc = find(strcmp(C.labels, ctrlLabel), 1);
+            if isempty(cs) || isempty(cc), continue; end
+            n0 = size(G.stim, 2);  m0 = size(G.ctrl, 2);
+            G.stim = [G.stim, R.resp(:, R.condTrials{cs})];
+            G.ctrl = [G.ctrl, R.resp(:, R.condTrials{cc})];
+            if isempty(G.bad), G.bad = R.bad; else, G.bad = G.bad | R.bad; end
+            G.parts(end+1) = struct('bi', bi, 'R', R, 'trials', R.condTrials{cs}, ...
+                'ctrlTrials', R.condTrials{cc}, 'cs', n0 + (1:numel(R.condTrials{cs})), ...
+                'cc', m0 + (1:numel(R.condTrials{cc})));
+            G.P = R.P;  G.t = R.t;
+        end
+        if isempty(G.parts)
+            error('MSS:pool', 'No "%s" / "%s" trials in the selected blocks.', stimLabel, ctrlLabel);
+        end
+    end
+
+    function [Xs, Xc] = partTraces(parts, k)
+        % single-trial traces of cell k from every block part (stimulus, control)
+        Xs = [];  Xc = [];
+        for j = 1:numel(parts)
+            Bk = getBlock(parts(j).bi);
+            Xs = [Xs; cellTrialsLocal(Bk, parts(j).R, k, parts(j).trials)]; %#ok<AGROW>
+            Xc = [Xc; cellTrialsLocal(Bk, parts(j).R, k, parts(j).ctrlTrials)]; %#ok<AGROW>
+        end
+    end
+
+    function [S, D] = dmdSourceStats(src, k, P, D)
+        % DMD roi k vs no DMD, from one DMD block (src > 0) or pooled DMDcellseries (src = -1)
+        if src > 0
+            [S, R, Bk, ctrl, cc] = condStats(src, sprintf('DMD roi %d', k), P);
+            D.parts{k} = struct('bi', src, 'R', R, 'trials', R.condTrials{cc}, 'ctrlTrials', R.condTrials{ctrl}, ...
+                'cs', 1:numel(R.condTrials{cc}), 'cc', 1:numel(R.condTrials{ctrl}));
+            D.nStim(k) = R.N(cc);  D.nCtrl = R.N(ctrl);  D.bad = R.bad;  D.t = R.t;  D.P = R.P;
+            D.blockNames = {blocks(src).name};
+            clear Bk
+        else
+            % DMDcellseries has no "no SLM + no DMD" trials: the baseline is the blank spot without DMD
+            G = gatherTrials(goodBlocks('DMDcellseries'), sprintf('no SLM + DMD roi %d', k), ...
+                'SLM blank + no DMD', P);
+            S = pooledStats(G.stim, G.ctrl, G.bad, G.P);
+            D.parts{k} = G.parts;
+            D.pool{k} = G;
+            D.nStim(k) = size(G.stim, 2);  D.nCtrl = size(G.ctrl, 2);  D.bad = G.bad;  D.t = G.t;  D.P = G.P;
+            D.blockNames = arrayfun(@(p) blocks(p.bi).name, G.parts, 'UniformOutput', false);
+        end
     end
 
 %% ================================================================== Whisker
@@ -413,49 +565,71 @@ openFolder(dataDir);
 
 %% ================================================================== DMD
     function updateDMD()
-        bi = ddDBlock.Value;
-        if bi == 0, return; end
+        src = ddDBlock.Value;
+        if src == 0, return; end
         dlg = startBusy('Computing DMD responses ...');
         cleanupObj = onCleanup(@() safeDelete(dlg));
         try
             P = readParams();
             D = struct();
-            D.title = sprintf('DMD: %s', ddDBlock.Items{ddDBlock.ItemsData == bi});
-            D.xy = xy;  D.fov = fov;  D.metric = ddDMetric.Value;  D.roi = roi;
+            D.title = sprintf('DMD: %s', ddDBlock.Items{ddDBlock.ItemsData == src});
+            if src < 0, D.ctrlName = 'Baseline'; else, D.ctrlName = 'No DMD'; end
+            D.metric = ddDMetric.Value;  D.roi = roi;
             exIn = [efDCell1.Value efDCell2.Value];
             for k = 1:2
-                [S, R, Bk, ctrl, cc] = condStats(bi, sprintf('DMD roi %d', k), P);
-                D.xy = xy;  D.fov = fov;
+                dlg.Message = sprintf('DMD roi %d ...', k);
+                [S, D] = dmdSourceStats(src, k, P, D);
                 D.v{k} = pick(S, D.metric);  D.S{k} = S;
                 D.ex(k) = exampleCell(exIn(k), S);
-                D.Xstim{k} = cellTrialsLocal(Bk, R, D.ex(k), R.condTrials{cc});
-                D.Xctrl{k} = cellTrialsLocal(Bk, R, D.ex(k), R.condTrials{ctrl});
-                D.nStim(k) = R.N(cc);
+                [D.Xstim{k}, D.Xctrl{k}] = partTraces(D.parts{k}, D.ex(k));
             end
-            D.bad = R.bad;  D.t = R.t;  D.nCtrl = R.N(ctrl);
-            D.pulse = [0 0.02];  D.win = [R.P.skip, R.P.skip + R.nR] / R.P.fs;
-            % dose-response over all DMD blocks
-            df = ddDBlock.ItemsData;
-            D.aom = arrayfun(@(k) aomValue(blocks(k).base), df);
-            D.doseFrac = nan(numel(df), 2);
-            for j = 1:numel(df)
-                for k = 1:2
-                    dlg.Message = sprintf('Dose-response: %s roi %d ...', blocks(df(j)).name, k);
-                    Sk = condStats(df(j), sprintf('DMD roi %d', k), P);
-                    up = Sk.sig & Sk.eff > 0;
-                    D.doseFrac(j, k) = sum(up) / sum(isfinite(Sk.p));
+            D.xy = xy;  D.fov = fov;
+            D.pulse = [0 0.02];  D.win = [D.P.skip, D.P.skip + round(D.P.resp * D.P.fs)] / D.P.fs;
+            if src > 0
+                % fraction excited vs AOM power over all DMD-only blocks
+                df = find(strcmp({blocks.type}, 'DMD'));
+                D.doseIsAOM = true;
+                D.doseX = arrayfun(@(k) aomValue(blocks(k).base), df);
+                D.doseLabels = arrayfun(@(k) blocks(k).name, df, 'UniformOutput', false);
+                D.doseFrac = nan(numel(df), 2);
+                for j = 1:numel(df)
+                    for k = 1:2
+                        dlg.Message = sprintf('Power series: %s roi %d ...', blocks(df(j)).name, k);
+                        Sk = condStats(df(j), sprintf('DMD roi %d', k), P);
+                        D.doseFrac(j, k) = sum(Sk.sig & Sk.eff > 0) / sum(isfinite(Sk.p));
+                    end
                 end
+                doseTxt = ['Fraction excited vs AOM power (roi1/roi2): ' strjoin(arrayfun(@(j) ...
+                    sprintf('%g%%: %.3f/%.3f', D.doseX(j), D.doseFrac(j, 1), D.doseFrac(j, 2)), ...
+                    1:numel(df), 'UniformOutput', false), '; ')];
+            else
+                % one point per pooled block: is the result consistent across blocks?
+                D.doseIsAOM = false;
+                np = numel(D.pool{1}.parts);
+                D.doseLabels = D.blockNames;
+                D.doseX = 1:np;
+                D.doseFrac = nan(np, 2);
+                for k = 1:2
+                    G = D.pool{k};
+                    for j = 1:numel(G.parts)
+                        Sk = pooledStats(G.stim(:, G.parts(j).cs), G.ctrl(:, G.parts(j).cc), G.parts(j).R.bad, G.P);
+                        D.doseFrac(j, k) = sum(Sk.sig & Sk.eff > 0) / sum(isfinite(Sk.p));
+                    end
+                end
+                D = rmfield(D, 'pool');
+                doseTxt = ['Pooled "no SLM + DMD roi k" vs "SLM blank + no DMD" (baseline; blank hologram, no target) trials of DMDcellseries blocks ' ...
+                    strjoin(D.blockNames, ', ') '. Fraction excited per block (roi1/roi2): ' ...
+                    strjoin(arrayfun(@(j) sprintf('%s %.3f/%.3f', D.blockNames{j}, D.doseFrac(j, 1), ...
+                    D.doseFrac(j, 2)), 1:np, 'UniformOutput', false), '; ')];
             end
-            D.methods = methodsText(R.P, {D.title, ...
+            D = rmfield(D, 'parts');
+            D.methods = methodsText(D.P, {D.title, ...
                 sprintf('Cells analysed: %d (excluded negative F: %d)', sum(isfinite(D.S{1}.p)), sum(D.bad)), ...
                 sprintf('roi 1: excited %d, inhibited %d; roi 2: excited %d, inhibited %d (%s)', ...
                 sum(D.S{1}.sig & D.S{1}.eff > 0), sum(D.S{1}.sig & D.S{1}.eff < 0), ...
-                sum(D.S{2}.sig & D.S{2}.eff > 0), sum(D.S{2}.sig & D.S{2}.eff < 0), testName(R.P)), ...
+                sum(D.S{2}.sig & D.S{2}.eff > 0), sum(D.S{2}.sig & D.S{2}.eff < 0), testName(D.P)), ...
                 sprintf('Trials: roi 1 %d, roi 2 %d, no DMD %d', D.nStim(1), D.nStim(2), D.nCtrl), ...
-                sprintf('Example cells: roi 1 %d, roi 2 %d', D.ex(1), D.ex(2)), ...
-                ['Dose-response (AOM %%: fraction excited roi1/roi2): ' strjoin(arrayfun(@(j) ...
-                sprintf('%g: %.3f/%.3f', D.aom(j), D.doseFrac(j, 1), D.doseFrac(j, 2)), 1:numel(df), ...
-                'UniformOutput', false), '; ')], roiMsg});
+                sprintf('Example cells: roi 1 %d, roi 2 %d', D.ex(1), D.ex(2)), doseTxt, roiMsg});
             T1 = cellTable(D.S{1}, xy, D.bad);  T2 = cellTable(D.S{2}, xy, D.bad);
             T1.Properties.VariableNames(4:end) = strcat('roi1_', T1.Properties.VariableNames(4:end));
             T2.Properties.VariableNames(4:end) = strcat('roi2_', T2.Properties.VariableNames(4:end));
@@ -691,12 +865,317 @@ openFolder(dataDir);
         if ~isempty(figData.slm), drawSLM(pnlS, figData.slm, styleOpts()); end
     end
 
+%% ================================================================== SLM + DMD
+    function updateSD()
+        bis = goodBlocks('DMDcellseries');
+        if isempty(bis), uialert(fig, 'No (non-excluded) DMDcellseries blocks in this folder.', 'SLM + DMD'); return; end
+        dlg = uiprogressdlg(fig, 'Title', 'SLM + DMD figure', 'Message', '', 'Cancelable', 'on');
+        cleanupObj = onCleanup(@() safeDelete(dlg));
+        try
+            P = readParams();
+            rad = efSDRad.Value;
+            states = {'no DMD', 'DMD roi 1', 'DMD roi 2'};
+            recs = struct('bi', {}, 'target', {}, 'k', {}, 'trials', {});
+            Rs = cell(1, numel(blocks));
+            base = cell(numel(blocks), 3);
+            for ii = 1:numel(bis)
+                if dlg.CancelRequested, return; end
+                bi = bis(ii);
+                dlg.Value = (ii - 1) / numel(bis);
+                dlg.Message = sprintf('Processing %s (%d of %d)', blocks(bi).name, ii, numel(bis));
+                Bk = getBlock(bi);
+                C = buildConditions(Bk, 'SLM + DMD', 'DMDcellseries');
+                R = computeResponses(Bk, C, P);
+                Rs{bi} = rmfield(R, 'avgTr');
+                for k = 1:3          % baseline for each DMD state (no "no SLM + no DMD" trials exist)
+                    if k == 1, lab = 'SLM blank + no DMD'; else, lab = ['no SLM + ' states{k}]; end
+                    nb = find(strcmp(C.labels, lab), 1);
+                    if ~isempty(nb), base{bi, k} = R.condTrials{nb}; end
+                end
+                for cc = 1:numel(C.labels)
+                    tc = C.condTarget(cc);
+                    k = find(strcmp(states, C.condDmd{cc}), 1);
+                    if isnan(tc) || isempty(k), continue; end
+                    recs(end+1) = struct('bi', bi, 'target', tc, 'k', k, 'trials', R.condTrials{cc}); %#ok<AGROW>
+                end
+            end
+            if isempty(recs), uialert(fig, 'No SLM target conditions found.', 'SLM + DMD'); return; end
+            Pu = Rs{bis(1)}.P;
+            nC = size(Rs{bis(1)}.resp, 1);
+            D = struct();
+            D.xy = xy;  D.fov = fov;  D.roi = roi;  D.metric = 'z';  D.states = states;
+            D.targets = unique([recs.target], 'stable');
+            nT = numel(D.targets);
+            Sslm = cell(nT, 3);  Stot = cell(nT, 3);  Sdmd = cell(nT, 3);
+            D.eff = nan(nT, 3);  D.zon = nan(nT, 3);  D.obs = nan(nT, 3);  D.pred = nan(nT, 3);
+            D.frac = nan(nT, 3);  D.nullF = nan(nT, 3);  D.blocksOf = cell(1, nT);
+            rs = rng;  rng(0);                        % reproducible shuffle null
+            offD = [];  offZ = [];  offK = [];  offI = [];
+            for i = 1:nT
+                dlg.Message = sprintf('Target %d of %d ...', i, nT);
+                t = D.targets(i);
+                ri = find([recs.target] == t);
+                tb = unique([recs(ri).bi], 'stable');
+                D.blocksOf{i} = strjoin(arrayfun(@(b) sprintf('%d', blocks(b).num), tb, 'UniformOutput', false), ',');
+                bad = false(nC, 1);
+                for b2 = tb, bad = bad | Rs{b2}.bad; end
+                N0 = catTrials(Rs, tb, base(:, 1));
+                for k = 1:3
+                    rk = ri([recs(ri).k] == k);
+                    if isempty(rk), continue; end
+                    T = [];
+                    for r = rk, T = [T, Rs{recs(r).bi}.resp(:, recs(r).trials)]; end %#ok<AGROW>
+                    Nk = catTrials(Rs, tb, base(:, k));
+                    Sslm{i, k} = pooledStats(T, Nk, bad, Pu);
+                    Stot{i, k} = pooledStats(T, N0, bad, Pu);
+                    D.eff(i, k) = Sslm{i, k}.d(t);  D.zon(i, k) = Sslm{i, k}.z(t);
+                    if k > 1
+                        Sdmd{i, k} = pooledStats(Nk, N0, bad, Pu);
+                    end
+                    others = find(isfinite(Sslm{i, k}.z) & ~bad);
+                    others(others == t) = [];
+                    dd = hypot(xy(others, 1) - xy(t, 1), xy(others, 2) - xy(t, 2));
+                    others = others(dd > rad);  dd = dd(dd > rad);
+                    D.frac(i, k) = mean(Sslm{i, k}.sig(others));
+                    Xa = [T, Nk];                         % null: same test after shuffling trial labels
+                    pm = randperm(size(Xa, 2));
+                    Sn = pooledStats(Xa(:, pm(1:size(T, 2))), Xa(:, pm(size(T, 2) + 1:end)), bad, Pu);
+                    D.nullF(i, k) = mean(Sn.sig(others));
+                    offD = [offD; dd]; offZ = [offZ; Sslm{i, k}.z(others)]; %#ok<AGROW>
+                    offK = [offK; repmat(k, numel(dd), 1)];  offI = [offI; repmat(i, numel(dd), 1)]; %#ok<AGROW>
+                end
+                for k = 2:3
+                    if ~isempty(Stot{i, k}) && ~isempty(Sslm{i, 1}) && ~isempty(Sdmd{i, k})
+                        D.obs(i, k) = Stot{i, k}.d(t);
+                        D.pred(i, k) = Sslm{i, 1}.d(t) + Sdmd{i, k}.d(t);
+                    end
+                end
+            end
+            D.act = arrayfun(@(i) ~isempty(Sslm{i, 1}) && Sslm{i, 1}.sig(D.targets(i)) && ...
+                Sslm{i, 1}.eff(D.targets(i)) > 0, 1:nT)';
+            a = D.act;
+            for k = 2:3
+                D.addTest{k} = slopeTest(D.obs(a, k) - D.pred(a, k));
+                D.effTest{k} = slopeTest(D.eff(a, k) - D.eff(a, 1));
+            end
+            rng(rs);
+            D.nullFrac = mean(D.nullF(a, :), 1, 'omitnan');
+            % off-target vs distance, activated targets
+            use = ismember(offI, find(a));
+            D.binEdges = 0:20:(max([offD; 0]) + 20);
+            [~, bn] = histc(offD, D.binEdges); %#ok<HISTC>
+            nb = numel(D.binEdges) - 1;
+            D.offMean = nan(3, nb);  D.offSem = nan(3, nb);
+            for k = 1:3
+                m = use & offK == k & bn > 0;
+                [D.offMean(k, :), D.offSem(k, :)] = binStats(offZ(m), bn(m), nb);
+            end
+            % example target and pattern
+            if efSDCell.Value > 0 && any(D.targets == efSDCell.Value)
+                ie = find(D.targets == efSDCell.Value, 1);
+            else
+                sc = D.zon(:, 1);  sc(~a | ~isfinite(sc)) = -Inf;
+                [~, ie] = max(sc);
+            end
+            t = D.targets(ie);
+            kex = ddSDPat.Value;
+            if kex == 0
+                kex = 2;
+                if ~isempty(roi) && numel(roi.cellRoi) == nC && roi.cellRoi(t) > 0, kex = 1 + roi.cellRoi(t); end
+            end
+            if isempty(Sslm{ie, kex}), kex = find(~cellfun(@isempty, Sslm(ie, 2:3)), 1) + 1; end
+            D.ex = t;  D.kex = kex;
+            ri = find([recs.target] == t);
+            tb = unique([recs(ri).bi], 'stable');
+            X = {[], [], [], []};       % control, SLM alone, DMD alone, SLM + DMD
+            for b2 = tb
+                Bk = getBlock(b2);
+                X{1} = [X{1}; cellTrialsLocal(Bk, Rs{b2}, t, base{b2, 1})];
+                X{3} = [X{3}; cellTrialsLocal(Bk, Rs{b2}, t, base{b2, kex})];
+                for r = ri([recs(ri).bi] == b2)
+                    if recs(r).k == 1, X{2} = [X{2}; cellTrialsLocal(Bk, Rs{b2}, t, recs(r).trials)]; end
+                    if recs(r).k == kex, X{4} = [X{4}; cellTrialsLocal(Bk, Rs{b2}, t, recs(r).trials)]; end
+                end
+            end
+            D.X = X;  D.t = Rs{tb(1)}.t;
+            D.mapV = Sslm{ie, kex}.z;  D.mapSig = Sslm{ie, kex}.sig;  D.bad = isnan(D.mapV);
+            D.methods = methodsText(Pu, {sprintf('DMDcellseries blocks: %s', ...
+                strjoin(arrayfun(@(b) blocks(b).name, bis, 'UniformOutput', false), ', ')), ...
+                ['Baseline = SLM blank + no DMD (blank hologram, no target, no DMD; the blocks have no ' ...
+                'no-SLM + no-DMD trials). SLM alone = target + no DMD vs baseline; SLM effect during DMD = ' ...
+                'target + DMD roi k vs no SLM + DMD roi k; DMD alone = no SLM + DMD roi k vs baseline; ' ...
+                'total = target + DMD roi k vs baseline.'], ...
+                'Null for (f): the same test after shuffling each comparison''s trial labels once (seed 0).', ...
+                'Cells targeted in several blocks are pooled (trials combined).', ...
+                sprintf('Targets: %d; activated by SLM alone: %d (analyses b, c, e, f use activated targets)', nT, sum(a)), ...
+                sprintf('Additivity (observed total - [SLM alone + DMD alone]), dF/F: roi 1 %+.3f +/- %.3f (t p = %.3g, sign p = %.3g, n = %d); roi 2 %+.3f +/- %.3f (t p = %.3g, sign p = %.3g, n = %d)', ...
+                D.addTest{2}.mean, D.addTest{2}.sem, D.addTest{2}.pT, D.addTest{2}.pSign, D.addTest{2}.n, ...
+                D.addTest{3}.mean, D.addTest{3}.sem, D.addTest{3}.pT, D.addTest{3}.pSign, D.addTest{3}.n), ...
+                sprintf('On-target SLM effect, change with DMD (dF/F): roi 1 %+.3f (p = %.3g), roi 2 %+.3f (p = %.3g)', ...
+                D.effTest{2}.mean, D.effTest{2}.pT, D.effTest{3}.mean, D.effTest{3}.pT), ...
+                sprintf('Fraction of non-target cells (> %g px) changed by adding SLM: no DMD %.3f, roi 1 %.3f, roi 2 %.3f; shuffle null %.3f / %.3f / %.3f', ...
+                rad, mean(D.frac(a, 1), 'omitnan'), mean(D.frac(a, 2), 'omitnan'), mean(D.frac(a, 3), 'omitnan'), D.nullFrac), ...
+                sprintf('Example: target %d, %s', t, states{kex})});
+            D.table = table(D.targets', D.blocksOf', D.act, D.eff(:, 1), D.eff(:, 2), D.eff(:, 3), ...
+                D.obs(:, 2), D.pred(:, 2), D.obs(:, 3), D.pred(:, 3), D.frac(:, 1), D.frac(:, 2), D.frac(:, 3), ...
+                'VariableNames', {'TargetCell', 'Blocks', 'Activated', 'SLMeffect_noDMD', 'SLMeffect_roi1', ...
+                'SLMeffect_roi2', 'Total_roi1', 'SumPrediction_roi1', 'Total_roi2', 'SumPrediction_roi2', ...
+                'FracModulated_noDMD', 'FracModulated_roi1', 'FracModulated_roi2'});
+            D.title = sprintf('SLM + DMD vs DMD alone (%d targets, %d activated)', nT, sum(a));
+            figData.slmdmd = D;
+            safeDelete(dlg);
+            drawSD(pnlSD, D, styleOpts());
+            setStatus(sprintf('SLM + DMD figure: %d targets (%d activated).', nT, sum(a)));
+        catch err
+            uialert(fig, err.message, 'SLM + DMD figure');
+        end
+    end
+
+%% ================================================================== DMD tuning vs responders
+    function updateTN()
+        src = ddTNSrc.Value;
+        if src == 0, return; end
+        dlg = uiprogressdlg(fig, 'Title', 'DMD tuning figure', 'Message', 'DMD tuning ...', 'Cancelable', 'on');
+        cleanupObj = onCleanup(@() safeDelete(dlg));
+        try
+            P = readParams();
+            rad = efTNRad.Value;
+            Dt = struct();
+            [S1, Dt] = dmdSourceStats(src, 1, P, Dt);
+            [S2, Dt] = dmdSourceStats(src, 2, P, Dt);
+            idx = prefIndex(S1.d, S2.d);
+            L = zeros(numel(idx), 1);
+            okS = true(numel(idx), 1);
+            if cbTNSig.Value, okS = S1.sig | S2.sig; end
+            L(idx >= efTNThr.Value & okS) = 1;
+            L(idx <= -efTNThr.Value & okS) = 2;
+            L(~isfinite(idx) | Dt.bad) = NaN;
+            % targets: cellseries (+ DMDcellseries no-DMD trials), pooled per cell
+            bis = goodBlocks('cellseries');
+            if cbTNDC.Value, bis = [bis, goodBlocks('DMDcellseries')]; end
+            st = struct('bi', {}, 'target', {}, 'trials', {}, 'ctrlTrials', {});
+            Rs = cell(1, numel(blocks));
+            for ii = 1:numel(bis)
+                if dlg.CancelRequested, return; end
+                bi = bis(ii);
+                dlg.Value = (ii - 1) / numel(bis);
+                dlg.Message = sprintf('Targets: %s (%d of %d)', blocks(bi).name, ii, numel(bis));
+                Bk = getBlock(bi);
+                C = buildConditions(Bk, 'SLM + DMD', blocks(bi).type);
+                R = computeResponses(Bk, C, P);
+                Rs{bi} = rmfield(R, 'avgTr');
+                ctrl = autoControl(C);
+                if ctrl == 0, continue; end
+                for cc = 1:numel(C.labels)
+                    tc = C.condTarget(cc);
+                    if isnan(tc) || ~C.condDmdCtrl(cc), continue; end
+                    st(end+1) = struct('bi', bi, 'target', tc, 'trials', R.condTrials{cc}, ...
+                        'ctrlTrials', R.condTrials{ctrl}); %#ok<AGROW>
+                end
+            end
+            if isempty(st), uialert(fig, 'No SLM targets found.', 'DMD tuning'); return; end
+            Pu = Rs{st(1).bi}.P;
+            nC = numel(idx);
+            targets = unique([st.target], 'stable');
+            nT = numel(targets);
+            act = false(nT, 1);  rsp = cell(nT, 1);  infl = cell(nT, 1);
+            for i = 1:nT
+                t = targets(i);
+                m = find([st.target] == t);
+                [~, ub] = unique([st(m).bi], 'stable');
+                T = [];  Cn = [];  bad = false(nC, 1);
+                for r = m, T = [T, Rs{st(r).bi}.resp(:, st(r).trials)]; end %#ok<AGROW>
+                for r = m(ub)
+                    Cn = [Cn, Rs{st(r).bi}.resp(:, st(r).ctrlTrials)]; %#ok<AGROW>
+                    bad = bad | Rs{st(r).bi}.bad;
+                end
+                S = pooledStats(T, Cn, bad, Pu);
+                act(i) = S.sig(t) && S.eff(t) > 0;
+                cells = find(isfinite(S.z) & isfinite(L) & L > 0 & ~bad);
+                cells(cells == t) = [];
+                dd = hypot(xy(cells, 1) - xy(t, 1), xy(cells, 2) - xy(t, 2));
+                cells = cells(dd > rad);  dd = dd(dd > rad);
+                sg = S.sig(cells);
+                rsp{i} = [cells(sg), S.d(cells(sg))];
+                infl{i} = [cells, dd, S.z(cells)];
+            end
+            keep = L(targets) > 0;
+            keep = keep(:);
+            if cbTNAct.Value, keep = keep & act; end
+            D = struct();
+            D.xy = xy;  D.fov = fov;  D.roi = roi;  D.idx = idx;  D.L = L;
+            D.targets = targets(keep);  D.tL = L(D.targets);  D.act = act(keep);
+            ki = find(keep);
+            % (b) significant responders by target x responder preference
+            D.grp = cell(1, 4);
+            for i = ki(:)'
+                if isempty(rsp{i}), continue; end
+                g0 = 2 * (L(targets(i)) - 1);
+                lr = L(rsp{i}(:, 1));
+                D.grp{g0 + 1} = [D.grp{g0 + 1}; rsp{i}(lr == 1, 2)];
+                D.grp{g0 + 2} = [D.grp{g0 + 2}; rsp{i}(lr == 2, 2)];
+            end
+            D.pGrp = [welchP(D.grp{1}, D.grp{2}), welchP(D.grp{3}, D.grp{4})];
+            % (c, d) influence on all labelled non-target cells: same vs opposite preference
+            allI = [];  allD = [];  allZ = [];  allS = [];
+            for i = ki(:)'
+                c = infl{i};
+                if isempty(c), continue; end
+                allI = [allI; repmat(i, size(c, 1), 1)]; %#ok<AGROW>
+                allD = [allD; c(:, 2)];  allZ = [allZ; c(:, 3)]; %#ok<AGROW>
+                allS = [allS; L(c(:, 1)) == L(targets(i))]; %#ok<AGROW>
+            end
+            D.binEdges = 0:20:(max([allD; 0]) + 20);
+            [~, bn] = histc(allD, D.binEdges); %#ok<HISTC>
+            nb = numel(D.binEdges) - 1;
+            [D.sameMean, D.sameSem] = binStats(allZ(allS == 1), bn(allS == 1), nb);
+            [D.oppMean, D.oppSem] = binStats(allZ(allS == 0), bn(allS == 0), nb);
+            bm = accumarray(bn(bn > 0), allZ(bn > 0), [nb 1], @mean, NaN);
+            resid = nan(size(allZ));
+            resid(bn > 0) = allZ(bn > 0) - bm(bn(bn > 0));
+            D.delta = nan(numel(ki), 1);
+            for j = 1:numel(ki)
+                m = allI == ki(j);
+                a1 = resid(m & allS == 1);  a0 = resid(m & allS == 0);
+                if ~isempty(a1) && ~isempty(a0), D.delta(j) = mean(a1, 'omitnan') - mean(a0, 'omitnan'); end
+            end
+            D.deltaTest = slopeTest(D.delta);
+            D.deltaTestG = {slopeTest(D.delta(D.tL == 1)), slopeTest(D.delta(D.tL == 2))};
+            nn = cellfun(@numel, D.grp);
+            D.methods = methodsText(Pu, {['Tuning from: ' ddTNSrc.Items{ddTNSrc.ItemsData == src}], ...
+                sprintf(['DMD preference index = (|dF roi 1| - |dF roi 2|) / (|dF roi 1| + |dF roi 2|), dF = dF/F minus no DMD; ' ...
+                'prefers roi 1 if index >= %g, roi 2 if <= -%g%s; others unassigned.'], efTNThr.Value, ...
+                efTNThr.Value, ternary(cbTNSig.Value, ', and significant to roi 1 or roi 2', '')), ...
+                sprintf('Cells: prefer roi 1 %d, prefer roi 2 %d, unassigned %d', sum(L == 1), sum(L == 2), sum(L == 0)), ...
+                sprintf('Target blocks: %s (control = SLM blank; DMDcellseries: no-DMD trials only); repeated targets pooled', ...
+                strjoin(arrayfun(@(b) blocks(b).name, bis, 'UniformOutput', false), ', ')), ...
+                sprintf('Targets with a preference: %d%s (prefer roi 1: %d, roi 2: %d)', numel(D.targets), ...
+                ternary(cbTNAct.Value, ', activated only', ''), sum(D.tL == 1), sum(D.tL == 2)), ...
+                sprintf('Cells within %g px of a target excluded.', rad), ...
+                sprintf('(b) significant responders, dF/F: n = %d / %d / %d / %d; Welch p (roi-1 targets: roi-1 vs roi-2 responders) = %.3g, (roi-2 targets) = %.3g', nn, D.pGrp), ...
+                sprintf(['(d) per target: same-minus-opposite preference influence after removing the distance trend ' ...
+                '(20-px bins): %+.3f +/- %.3f, n = %d targets, t p = %.3g, sign p = %.3g'], D.deltaTest.mean, ...
+                D.deltaTest.sem, D.deltaTest.n, D.deltaTest.pT, D.deltaTest.pSign)});
+            D.table = table(D.targets(:), D.tL(:), D.act(:), idx(D.targets), D.delta, 'VariableNames', ...
+                {'TargetCell', 'TargetPref_1roi1_2roi2', 'Activated', 'TargetIndex', 'SameMinusOppositeInfluence'});
+            D.title = 'DMD pattern preference of targets and the cells they affect';
+            figData.tuning = D;
+            safeDelete(dlg);
+            drawTN(pnlTN, D, styleOpts());
+            setStatus(sprintf('DMD tuning figure: %d targets with a preference.', numel(D.targets)));
+        catch err
+            uialert(fig, err.message, 'DMD tuning figure');
+        end
+    end
+
 %% ================================================================== export
     function exportCurrent()
         t = tabs.SelectedTab;
         if t == tabW, key = 'whisker'; fn = @drawWhisker;
         elseif t == tabD, key = 'dmd'; fn = @drawDMD;
         elseif t == tabC, key = 'compare'; fn = @drawCompare;
+        elseif t == tabSD, key = 'slmdmd'; fn = @drawSD;
+        elseif t == tabTN, key = 'tuning'; fn = @drawTN;
         else, key = 'slm'; fn = @drawSLM;
         end
         D = figData.(key);
@@ -900,28 +1379,36 @@ for k = 1:2
     hold(ax, 'off');
     mapAxes(ax, D.fov, o);
     cb = colorbar(ax);
-    if strcmp(D.metric, 'z'), cb.Label.String = 'z vs no DMD'; else, cb.Label.String = '\DeltaF/F - no DMD'; end
+    if strcmp(D.metric, 'z'), cb.Label.String = ['z vs ' lower(D.ctrlName)]; else, cb.Label.String = ['\DeltaF/F - ' lower(D.ctrlName)]; end
     title(ax, sprintf('DMD roi %d: %d excited, %d inhibited', k, sum(sg{k} & D.S{k}.eff > 0), ...
         sum(sg{k} & D.S{k}.eff < 0)), 'FontWeight', 'normal');
     panelLetter(ax, char('a' + k - 1));
 
     ax = nexttile(tl, 3 + k);
-    exampleTrace(ax, D.t, D.Xstim{k}, D.Xctrl{k}, sprintf('DMD roi %d', k), 'No DMD', roiColor(k), D.pulse, D.win);
+    exampleTrace(ax, D.t, D.Xstim{k}, D.Xctrl{k}, sprintf('DMD roi %d', k), D.ctrlName, roiColor(k), D.pulse, D.win);
     title(ax, sprintf('Example cell %d (roi %d)', D.ex(k), k), 'FontWeight', 'normal');
     panelLetter(ax, char('d' + k - 1));
 end
-[aom, o2] = sort(D.aom);
 ax = nexttile(tl, 3, [2 1]);
 hold(ax, 'on');
-for k = 1:2
-    plot(ax, aom, 100 * D.doseFrac(o2, k), '-o', 'Color', roiColor(k), 'MarkerFaceColor', roiColor(k), ...
-        'MarkerSize', 4, 'LineWidth', 1);
+if D.doseIsAOM
+    [x, o2] = sort(D.doseX);
+    for k = 1:2
+        plot(ax, x, 100 * D.doseFrac(o2, k), '-o', 'Color', roiColor(k), 'MarkerFaceColor', roiColor(k), ...
+            'MarkerSize', 4, 'LineWidth', 1);
+    end
+    xlabel(ax, 'AOM power (%)');
+    if all(isfinite(x)), ax.XTick = x; end
+    title(ax, 'Fraction excited vs power', 'FontWeight', 'normal');
+else
+    bh = bar(ax, 1:numel(D.doseX), 100 * D.doseFrac, 'grouped');
+    for k = 1:2, bh(k).FaceColor = roiColor(k);  bh(k).EdgeColor = 'none'; end
+    ax.XTick = 1:numel(D.doseX);  ax.XTickLabel = D.doseLabels;  ax.XTickLabelRotation = 30;
+    title(ax, 'Fraction excited in each block', 'FontWeight', 'normal');
 end
 hold(ax, 'off');
-xlabel(ax, 'AOM power (%)');  ylabel(ax, '% of cells excited');
+ylabel(ax, '% of cells excited');
 legend(ax, {'roi 1', 'roi 2'}, 'Box', 'off', 'Location', 'northwest');
-title(ax, 'Fraction excited vs power', 'FontWeight', 'normal');
-if all(isfinite(aom)), ax.XTick = aom; end
 panelLetter(ax, 'c');
 title(tl, D.title, 'FontWeight', 'bold');
 finishFigure(parent, o);
@@ -1110,7 +1597,215 @@ title(tl, D.title, 'FontWeight', 'bold');
 finishFigure(parent, o);
 end
 
+function drawSD(parent, D, o)
+tl = newLayout(parent, 2, 3);
+st = D.states;
+kc = {[0.45 0.45 0.45], roiColor(1), roiColor(2)};
+a = D.act;
+
+ax = nexttile(tl, 1);
+multiTrace(ax, D.t, {D.X{2}, D.X{3}, D.X{4}, D.X{1}}, {'SLM alone', [st{D.kex} ' alone'], ...
+    ['SLM + ' st{D.kex}], 'Baseline'}, {o.exc, kc{D.kex}, [0 0 0], [0.6 0.6 0.6]}, [0 0.02]);
+title(ax, sprintf('Target %d', D.ex), 'FontWeight', 'normal');
+panelLetter(ax, 'a');
+
+ax = nexttile(tl, 2);
+hold(ax, 'on');
+lims = [min([D.obs(a, 2:3); D.pred(a, 2:3); 0], [], 'all'), max([D.obs(a, 2:3); D.pred(a, 2:3); 0.1], [], 'all')];
+plot(ax, lims, lims, 'k:');
+hs = gobjects(1, 2);
+for k = 2:3
+    hs(k - 1) = scatter(ax, D.pred(a, k), D.obs(a, k), 18, kc{k}, 'filled', 'MarkerEdgeColor', [0.2 0.2 0.2], ...
+        'LineWidth', 0.25);
+end
+hold(ax, 'off');
+ax.XLim = lims;  ax.YLim = lims;  ax.DataAspectRatio = [1 1 1];
+xlabel(ax, 'SLM alone + DMD alone (\DeltaF/F)');  ylabel(ax, 'SLM + DMD observed (\DeltaF/F)');
+legend(ax, hs, {sprintf('roi 1: %+.2f, p=%.2g', D.addTest{2}.mean, D.addTest{2}.pT), ...
+    sprintf('roi 2: %+.2f, p=%.2g', D.addTest{3}.mean, D.addTest{3}.pT)}, 'Box', 'off', 'Location', 'northwest');
+title(ax, 'Target response: additivity', 'FontWeight', 'normal');
+panelLetter(ax, 'b');
+
+ax = nexttile(tl, 3);
+hold(ax, 'on');
+E = D.eff(a, :);
+for i = 1:size(E, 1), plot(ax, 1:3, E(i, :), '-', 'Color', [0.8 0.8 0.8], 'LineWidth', 0.5); end
+mu = mean(E, 1, 'omitnan');  se = std(E, 0, 1, 'omitnan') ./ sqrt(sum(isfinite(E), 1));
+for k = 1:3
+    bar(ax, k, mu(k), 0.6, 'FaceColor', kc{k}, 'FaceAlpha', 0.6, 'EdgeColor', 'none');
+end
+errorbar(ax, 1:3, mu, se, 'k.', 'LineStyle', 'none');
+yline(ax, 0, 'k-');
+hold(ax, 'off');
+ax.XTick = 1:3;  ax.XTickLabel = {'no DMD', 'roi 1', 'roi 2'};
+ylabel(ax, 'On-target SLM effect (\DeltaF/F)');
+title(ax, sprintf('vs no DMD: roi 1 p=%.2g, roi 2 p=%.2g (n=%d)', D.effTest{2}.pT, D.effTest{3}.pT, sum(a)), ...
+    'FontWeight', 'normal');
+panelLetter(ax, 'c');
+
+ax = nexttile(tl, 4);
+sig = D.mapSig & isfinite(D.mapV);
+cellMap(ax, D.xy, D.mapV, sig, D.bad, robustAbsMax(D.mapV(sig)));
+drawRoiOutlines(ax, D.roi, size(D.xy, 1));
+plot(ax, D.xy(D.ex, 1), D.xy(D.ex, 2), 'p', 'MarkerSize', 11, 'MarkerFaceColor', [1 0.85 0], 'MarkerEdgeColor', 'k');
+hold(ax, 'off');
+mapAxes(ax, D.fov, o);
+cb = colorbar(ax);  cb.Label.String = sprintf('z: SLM + %s vs %s alone', st{D.kex}, st{D.kex});
+title(ax, sprintf('Change from adding SLM (target %d)', D.ex), 'FontWeight', 'normal');
+panelLetter(ax, 'd');
+
+ax = nexttile(tl, 5);
+ctr = D.binEdges(1:end-1) + diff(D.binEdges) / 2;
+hold(ax, 'on');
+hl = gobjects(1, 3);
+for k = 1:3, hl(k) = shadedTrace(ax, ctr, D.offMean(k, :), D.offSem(k, :), kc{k}); end
+yline(ax, 0, 'k:');
+hold(ax, 'off');
+xlabel(ax, 'Distance from target (px)');  ylabel(ax, 'Non-target response to SLM (z)');
+legend(ax, hl, {'no DMD', 'with roi 1', 'with roi 2'}, 'Box', 'off', 'Location', 'northeast');
+title(ax, 'Off-target SLM effect by DMD state', 'FontWeight', 'normal');
+panelLetter(ax, 'e');
+
+ax = nexttile(tl, 6);
+F = D.frac(a, :);
+mu = 100 * mean(F, 1, 'omitnan');  se = 100 * std(F, 0, 1, 'omitnan') ./ sqrt(sum(isfinite(F), 1));
+hold(ax, 'on');
+for k = 1:3
+    bar(ax, k, mu(k), 0.6, 'FaceColor', kc{k}, 'EdgeColor', 'none');
+    plot(ax, k + [-0.3 0.3], 100 * D.nullFrac([k k]), 'k--', 'LineWidth', 1);
+end
+errorbar(ax, 1:3, mu, se, 'k.', 'LineStyle', 'none');
+hold(ax, 'off');
+ax.XTick = 1:3;  ax.XTickLabel = {'no DMD', 'roi 1', 'roi 2'};
+ylabel(ax, '% non-target cells changed by SLM');
+title(ax, 'Cells changed by adding SLM (dashed: shuffle null)', 'FontWeight', 'normal');
+panelLetter(ax, 'f');
+title(tl, D.title, 'FontWeight', 'bold');
+finishFigure(parent, o);
+end
+
+function drawTN(parent, D, o)
+tl = newLayout(parent, 2, 2);
+c1 = roiColor(1);  c2 = roiColor(2);
+
+ax = nexttile(tl, 1);
+hold(ax, 'on');
+un = D.L == 0;
+scatter(ax, D.xy(un, 1), D.xy(un, 2), 6, [0.82 0.82 0.82], 'filled');
+as = D.L > 0;
+scatter(ax, D.xy(as, 1), D.xy(as, 2), 16, D.idx(as), 'filled', 'MarkerEdgeColor', [0.3 0.3 0.3], 'LineWidth', 0.25);
+drawRoiOutlines(ax, D.roi, size(D.xy, 1));
+plot(ax, D.xy(D.targets, 1), D.xy(D.targets, 2), 'kd', 'MarkerSize', 6, 'LineWidth', 1);
+hold(ax, 'off');
+cm = interp1([0 0.5 1], [c2; 1 1 1; c1], linspace(0, 1, 256));
+colormap(ax, cm);  ax.CLim = [-1 1];
+mapAxes(ax, D.fov, o);
+cb = colorbar(ax);  cb.Label.String = 'DMD preference (+1 roi 1, -1 roi 2)';
+title(ax, sprintf('Cell preference; targets = diamonds (n=%d)', numel(D.targets)), 'FontWeight', 'normal');
+panelLetter(ax, 'a');
+
+ax = nexttile(tl, 2);
+mu = cellfun(@(x) mean(x, 'omitnan'), D.grp);
+se = cellfun(@(x) std(x, 'omitnan') / sqrt(max(sum(isfinite(x)), 1)), D.grp);
+nn = cellfun(@numel, D.grp);
+hold(ax, 'on');
+bh = bar(ax, [1 2], reshape(mu, 2, 2)', 'grouped');
+bh(1).FaceColor = c1;  bh(2).FaceColor = c2;  bh(1).EdgeColor = 'none';  bh(2).EdgeColor = 'none';
+errorbar(ax, bh(1).XEndPoints, mu([1 3]), se([1 3]), 'k.', 'LineStyle', 'none');
+errorbar(ax, bh(2).XEndPoints, mu([2 4]), se([2 4]), 'k.', 'LineStyle', 'none');
+yl = ax.YLim;
+for g = 1:2
+    text(ax, g, yl(2), sprintf('p = %.2g', D.pGrp(g)), 'HorizontalAlignment', 'center', 'VerticalAlignment', 'top');
+end
+yline(ax, 0, 'k-');
+hold(ax, 'off');
+ax.XTick = [1 2];
+ax.XTickLabel = {sprintf('roi-1 targets (n=%d/%d)', nn(1), nn(2)), sprintf('roi-2 targets (n=%d/%d)', nn(3), nn(4))};
+ylabel(ax, 'Responder \DeltaF/F');
+legend(ax, bh, {'roi-1-preferring responders', 'roi-2-preferring responders'}, 'Box', 'off', 'Location', 'best');
+title(ax, 'Significant responders', 'FontWeight', 'normal');
+panelLetter(ax, 'b');
+
+ax = nexttile(tl, 3);
+ctr = D.binEdges(1:end-1) + diff(D.binEdges) / 2;
+hold(ax, 'on');
+h1 = shadedTrace(ax, ctr, D.sameMean, D.sameSem, [0.1 0.1 0.1]);
+h2 = shadedTrace(ax, ctr, D.oppMean, D.oppSem, [0.6 0.6 0.6]);
+yline(ax, 0, 'k:');
+hold(ax, 'off');
+xlabel(ax, 'Distance from target (px)');  ylabel(ax, 'Influence on cell (z)');
+legend(ax, [h1 h2], {'same preference as target', 'opposite preference'}, 'Box', 'off', 'Location', 'northeast');
+title(ax, 'All labelled non-target cells', 'FontWeight', 'normal');
+panelLetter(ax, 'c');
+
+ax = nexttile(tl, 4);
+hold(ax, 'on');
+for g = 1:2
+    v = D.delta(D.tL == g);
+    v = v(isfinite(v));
+    x = g + 0.15 * (rand(numel(v), 1) - 0.5);
+    scatter(ax, x, v, 14, roiColor(g), 'filled', 'MarkerEdgeColor', [0.2 0.2 0.2], 'LineWidth', 0.25);
+    if ~isempty(v)
+        errorbar(ax, g + 0.3, mean(v), std(v) / sqrt(numel(v)), 'ko', 'MarkerFaceColor', 'k', 'MarkerSize', 4);
+    end
+end
+yline(ax, 0, 'k-');
+hold(ax, 'off');
+ax.XLim = [0.5 2.7];  ax.XTick = [1 2];  ax.XTickLabel = {'roi-1 targets', 'roi-2 targets'};
+ylabel(ax, 'Same - opposite influence (z, distance-corrected)');
+title(ax, sprintf('Per target: %+.2f, t p = %.2g, sign p = %.2g (n=%d)', D.deltaTest.mean, ...
+    D.deltaTest.pT, D.deltaTest.pSign, D.deltaTest.n), 'FontWeight', 'normal');
+panelLetter(ax, 'd');
+title(tl, D.title, 'FontWeight', 'bold');
+finishFigure(parent, o);
+end
+
 %% ====================================================================== figure helpers
+function M = catTrials(Rs, bis, trialCol)
+% responses of the trials listed in trialCol{b} for every block b, side by side
+M = [];
+for b = bis(:)'
+    if ~isempty(trialCol{b}), M = [M, Rs{b}.resp(:, trialCol{b})]; end %#ok<AGROW>
+end
+end
+
+function out = ternary(c, a, b)
+if c, out = a; else, out = b; end
+end
+
+function r = slopeTest(sl)
+% One-sample t-test and sign test of per-target slopes against 0.
+sl = sl(isfinite(sl));
+n = numel(sl);
+r = struct('mean', NaN, 'sem', NaN, 'n', n, 'pT', NaN, 'pSign', NaN, 'nPos', sum(sl > 0));
+if n < 2, return; end
+r.mean = mean(sl);
+r.sem = std(sl) / sqrt(n);
+t = r.mean / r.sem;
+if isfinite(t)
+    r.pT = betainc((n - 1) / ((n - 1) + t^2), (n - 1) / 2, 0.5);
+end
+k = min(sum(sl > 0), sum(sl < 0));
+m = sum(sl ~= 0);
+if m > 0
+    if k >= m, cdf = 1; else, cdf = betainc(0.5, m - k, k + 1); end
+    r.pSign = min(1, 2 * cdf);
+end
+end
+
+function p = welchP(x, y)
+% Two-sided Welch t-test p-value for two samples.
+x = x(isfinite(x));  y = y(isfinite(y));
+n1 = numel(x);  n2 = numel(y);
+if n1 < 2 || n2 < 2, p = NaN; return; end
+v1 = var(x) / n1;  v2 = var(y) / n2;
+t = (mean(x) - mean(y)) / sqrt(v1 + v2);
+df = (v1 + v2)^2 / (v1^2 / (n1 - 1) + v2^2 / (n2 - 1));
+if ~isfinite(t) || ~(df > 0), p = NaN; return; end
+p = betainc(df / (df + t^2), df / 2, 0.5);
+end
+
+
 function safeDelete(h)
 if ~isempty(h) && isvalid(h), delete(h); end
 end

@@ -145,6 +145,18 @@ MSS_Figures('C:\path\to\DT3468\260514')
 | Whisker vs DMD | How do whisker- and DMD-activated cells differ? | map of whisker-only / DMD-only / both, overlap counts with hypergeometric test, best whisker vs best DMD response, whisker preference (A vs B) vs DMD preference (roi 1 vs roi 2), and one example cell's traces for puff A vs puff B and DMD roi 1 vs roi 2 (auto-picked to show clear high vs low in both) |
 | SLM | Did holographic stimulation activate the targets? | stimulation matrix (each targeted cell once, as stimulated cell x responding cell, on-target on the diagonal; cells targeted in several blocks are pooled; optionally activated targets only), sorted on-target responses, target map, example target, off-target response and activation vs distance |
 
+| SLM + DMD | Is SLM + DMD different from DMD alone? (DMDcellseries) | example target (baseline, SLM alone, DMD alone, SLM + DMD), target additivity (observed vs SLM alone + DMD alone), on-target SLM effect per DMD state, map of what adding SLM changes, off-target SLM effect vs distance per DMD state, % cells changed by adding SLM vs a trial-shuffle null |
+| DMD tuning | How does a target's DMD-pattern preference relate to the cells it affects? | DMD preference map with targets, significant responders by target x responder preference, influence on same- vs opposite-preference cells vs distance, per-target same-minus-opposite (distance-corrected, targets as the unit) |
+
+**Day 2 / DMDcellseries.** The DMD tab can use the no-SLM trials of all good DMDcellseries
+blocks pooled. These blocks have no trials without both SLM and DMD, so the baseline is
+"SLM blank + no DMD" (blank hologram, no target, no DMD).
+
+**Excluded blocks** are listed per day in `mss_exclusions.txt` in the day folder (one line
+per block type, e.g. `DMDcellseries 1 2 % DMD laser issues`), editable in the app's left
+panel. If the file doesn't exist, blocks the experiment log flags for dropped packets are
+suggested.
+
 Press **Update** in a tab to compute and preview it, then **Export current figure**:
 it writes a vector PDF, a 600-dpi PNG and a `.fig` at the chosen size (cm) and font, plus
 `_data.csv` (the numbers behind the figure) and `_methods.txt` (settings, n, statistics).
