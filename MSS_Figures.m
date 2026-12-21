@@ -1642,7 +1642,9 @@ panelLetter(ax, 'a');
 
 ax = nexttile(tl, 2);
 hold(ax, 'on');
-lims = [min([D.obs(a, 2:3); D.pred(a, 2:3); 0], [], 'all'), max([D.obs(a, 2:3); D.pred(a, 2:3); 0.1], [], 'all')];
+vals = [reshape(D.obs(a, 2:3), [], 1); reshape(D.pred(a, 2:3), [], 1)];   % column, so 0 can be appended
+vals = vals(isfinite(vals));
+lims = [min([vals; 0]), max([vals; 0.1])];
 plot(ax, lims, lims, 'k:');
 hs = gobjects(1, 2);
 for k = 2:3
