@@ -129,6 +129,30 @@ condition via `multcompare` (Statistics Toolbox; Bonferroni-corrected Welch test
 is unavailable). Shows how many cells are higher / lower than the reference per
 condition, a map of significant cells and a table.
 
+## MSS_Figures (paper figures)
+
+A separate app that builds publication figures for one experiment day, one tab per
+figure, using the same loading and statistics code as the explorer.
+
+```matlab
+MSS_Figures('C:\path\to\DT3468\260514')
+```
+
+| Tab | Question | Panels |
+| :--- | :--- | :--- |
+| Whisker | Did whisker puffs activate cells, and which? | response map (significant cells coloured), example cell puff vs no puff, its single trials, all cells sorted, % excited / inhibited per puff block |
+| DMD | Did DMD stimulation activate cells, and which? | maps for roi 1 and roi 2 (ROI outlines if registered), example traces, % excited and response size vs AOM power |
+| Whisker vs DMD | How do whisker- and DMD-activated cells differ? | map of whisker-only / DMD-only / both, overlap counts with hypergeometric test, best whisker vs best DMD response, whisker preference (A vs B) vs DMD preference (roi 1 vs roi 2) |
+| SLM | Did holographic stimulation activate the targets? | stimulation matrix (every stimulation x every targeted cell, on-target boxed), sorted on-target responses, target map, example target, off-target response and activation vs distance |
+
+Press **Update** in a tab to compute and preview it, then **Export current figure**:
+it writes a vector PDF, a 600-dpi PNG and a `.fig` at the chosen size (cm) and font, plus
+`_data.csv` (the numbers behind the figure) and `_methods.txt` (settings, n, statistics).
+Defaults for figures: Welch t-test vs control with BH-FDR across cells, alpha 0.05.
+Puff blocks are labelled short / long whisker from the log notes; trials can be excluded
+per puff block (e.g. `25:30` when the whisker was stuck); cellseries blocks the log flags
+for dropped packets (10-13 on 260514) start unselected in the SLM tab.
+
 ## Credits
 
 The per-trial baseline dF/F, signed-rank + FDR statistics, negative-F cell exclusion,
