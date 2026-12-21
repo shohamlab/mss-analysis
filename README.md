@@ -140,10 +140,10 @@ MSS_Figures('C:\path\to\DT3468\260514')
 
 | Tab | Question | Panels |
 | :--- | :--- | :--- |
-| Whisker | Did whisker puffs activate cells, and which? | response map (significant cells coloured), example cell puff vs no puff, its single trials, all cells sorted, % excited / inhibited per puff block |
-| DMD | Did DMD stimulation activate cells, and which? | maps for roi 1 and roi 2 (ROI outlines if registered), example traces, % excited and response size vs AOM power |
+| Whisker | Did whisker puffs activate cells, and which? | response map (significant cells coloured), example cell puff vs no puff, its single trials, all cells sorted |
+| DMD | Did DMD stimulation activate cells, and which? | maps for roi 1 and roi 2 (ROI outlines if registered), example traces, % excited vs AOM power |
 | Whisker vs DMD | How do whisker- and DMD-activated cells differ? | map of whisker-only / DMD-only / both, overlap counts with hypergeometric test, best whisker vs best DMD response, whisker preference (A vs B) vs DMD preference (roi 1 vs roi 2) |
-| SLM | Did holographic stimulation activate the targets? | stimulation matrix (every stimulation x every targeted cell, on-target boxed), sorted on-target responses, target map, example target, off-target response and activation vs distance |
+| SLM | Did holographic stimulation activate the targets? | stimulation matrix (each targeted cell once, as stimulated cell x responding cell, on-target on the diagonal; cells targeted in several blocks are pooled), sorted on-target responses, target map, example target, off-target response and activation vs distance |
 
 Press **Update** in a tab to compute and preview it, then **Export current figure**:
 it writes a vector PDF, a 600-dpi PNG and a `.fig` at the chosen size (cm) and font, plus

@@ -15,11 +15,10 @@ function MSS_Figures(dataDir)
 %   Figures
 %     Whisker        Did whisker puffs activate cells, and which?  Map of each cell's
 %                    response (significant cells in colour), example cell puff vs
-%                    no-puff traces and single trials, population heatmap, fraction of
-%                    excited / inhibited cells in every puff block.
+%                    no-puff traces and single trials, population heatmap.
 %     DMD            Did DMD stimulation activate cells, and which?  Maps for DMD roi 1
-%                    and roi 2, example traces, fraction responsive and response size
-%                    vs AOM power over all DMD blocks.
+%                    and roi 2, example traces, and fraction of cells excited vs AOM
+%                    power over all DMD blocks.
 %     Whisker vs DMD How do whisker- and DMD-activated cells differ?  Map of cells
 %                    activated by whisker only / DMD only / both, overlap counts with a
 %                    hypergeometric test, whisker vs DMD response scatter, and whisker
@@ -389,29 +388,11 @@ openFolder(dataDir);
             [~, D.popOrder] = sort(nanToMin(D.v), 'descend');
             D.pop = R.avgTr(:, :, cc);
             D.popSig = S.sig(D.popOrder) & S.eff(D.popOrder) > 0;
-            % fraction of excited / inhibited cells in every puff block
-            pf = ddWBlock.ItemsData;
-            lab = whiskerLabels(pf);
-            D.sumNames = cell(1, numel(pf));  D.sumUp = nan(1, numel(pf));  D.sumDn = D.sumUp;  D.sumN = D.sumUp;
-            for k = 1:numel(pf)
-                dlg.Message = sprintf('Fraction responsive: %s ...', blocks(pf(k)).name);
-                Pk = readParams();
-                if pf(k) == bi, Pk.excludeTrials = P.excludeTrials; end
-                Sk = condStats(pf(k), 'Puff', Pk);
-                n = sum(isfinite(Sk.p));
-                D.sumNames{k} = sprintf('%s\n%s', strrep(blocks(pf(k)).name, 'puff ', ''), lab{k});
-                D.sumUp(k) = sum(Sk.sig & Sk.eff > 0) / n;
-                D.sumDn(k) = sum(Sk.sig & Sk.eff < 0) / n;
-                D.sumN(k) = n;
-            end
-            D.sumSel = find(pf == bi);
             D.methods = methodsText(R.P, {D.title, sprintf('Excluded trials: %s', mat2str(P.excludeTrials)), ...
                 sprintf('Cells analysed: %d (excluded negative F: %d)', sum(isfinite(S.p)), sum(R.bad)), ...
                 sprintf('Excited: %d, inhibited: %d (%s)', sum(S.sig & S.eff > 0), sum(S.sig & S.eff < 0), testName(R.P)), ...
                 sprintf('Trials: puff %d, no puff %d', R.N(cc), R.N(ctrl)), ...
-                sprintf('Example cell: %d (p = %.3g)', D.ex, S.p(D.ex)), ...
-                ['Fraction excited per block: ' strjoin(arrayfun(@(k) sprintf('%s %.3f (n=%d)', ...
-                blocks(pf(k)).name, D.sumUp(k), D.sumN(k)), 1:numel(pf), 'UniformOutput', false), '; ')]});
+                sprintf('Example cell: %d (p = %.3g)', D.ex, S.p(D.ex))});
             D.table = cellTable(S, xy, D.bad);
             figData.whisker = D;
             drawWhisker(pnlW, D, styleOpts());
@@ -447,17 +428,13 @@ openFolder(dataDir);
             % dose-response over all DMD blocks
             df = ddDBlock.ItemsData;
             D.aom = arrayfun(@(k) aomValue(blocks(k).base), df);
-            D.doseFrac = nan(numel(df), 2);  D.doseMag = nan(numel(df), 2);  D.doseSem = D.doseMag;
+            D.doseFrac = nan(numel(df), 2);
             for j = 1:numel(df)
                 for k = 1:2
                     dlg.Message = sprintf('Dose-response: %s roi %d ...', blocks(df(j)).name, k);
                     Sk = condStats(df(j), sprintf('DMD roi %d', k), P);
                     up = Sk.sig & Sk.eff > 0;
                     D.doseFrac(j, k) = sum(up) / sum(isfinite(Sk.p));
-                    if any(up)
-                        D.doseMag(j, k) = mean(Sk.d(up));
-                        D.doseSem(j, k) = std(Sk.d(up)) / sqrt(sum(up));
-                    end
                 end
             end
             D.methods = methodsText(R.P, {D.title, ...
@@ -507,7 +484,7 @@ openFolder(dataDir);
             wcat = zeros(numel(w), 1);           % 0 neither, 1 whisker only, 2 DMD only, 3 both
             wcat(w & ~d) = 1;  wcat(~w & d) = 2;  wcat(w & d) = 3;
             wcat(~valid) = NaN;
-            D.wcat = wcat;  D.valid = valid;
+            D.category = wcat;  D.valid = valid;
             N = sum(valid);  K = sum(w & valid);  n = sum(d & valid);  k = sum(w & d & valid);
             D.counts = [sum(wcat == 1), sum(wcat == 2), sum(wcat == 3), sum(wcat == 0)];
             D.N = N;  D.expected = K * n / max(N, 1);
@@ -550,9 +527,10 @@ openFolder(dataDir);
         try
             P = readParams();
             if cbSType.Value, typ = 'DMDcellseries'; else, typ = 'cellseries'; end
-            rows = struct('block', {}, 'spot', {}, 'target', {}, 'flag', {}, 'v', {}, 'S', {}, ...
-                'bi', {}, 'trials', {}, 'ctrlTrials', {});
-            Rkeep = [];
+            % one record per stimulation (block x spot), with its per-trial responses
+            st = struct('bi', {}, 'block', {}, 'spot', {}, 'target', {}, 'flag', {}, ...
+                'resp', {}, 'ctrlResp', {}, 'trials', {}, 'ctrlTrials', {}, 'bad', {});
+            Pused = [];
             for ii = 1:numel(sel)
                 if dlg.CancelRequested, return; end
                 bi = sel(ii);
@@ -561,80 +539,114 @@ openFolder(dataDir);
                 Bk = getBlock(bi);
                 C = buildConditions(Bk, 'SLM + DMD', typ);
                 R = computeResponses(Bk, C, P);
-                if isempty(Rkeep), Rkeep = R; end
+                Pused = R.P;
                 ctrl = autoControl(C);
                 if ctrl == 0, continue; end
                 for cc = 1:numel(C.labels)
                     tc = C.condTarget(cc);
                     if isnan(tc) || ~C.condDmdCtrl(cc), continue; end
-                    S = contrastStats(R, cc, ctrl);
                     ks = C.condSpot(cc);
                     fl = 0;
                     if ks <= numel(Bk.stim.flag), fl = Bk.stim.flag(ks); end
-                    rows(end+1) = struct('block', blocks(bi).name, 'spot', ks, 'target', tc, ...
-                        'flag', fl, 'v', pick(S, ddSMetric.Value), 'S', S, 'bi', bi, ...
-                        'trials', R.condTrials{cc}, 'ctrlTrials', R.condTrials{ctrl}); %#ok<AGROW>
+                    st(end+1) = struct('bi', bi, 'block', blocks(bi).name, 'spot', ks, 'target', tc, ...
+                        'flag', fl, 'resp', R.resp(:, R.condTrials{cc}), ...
+                        'ctrlResp', R.resp(:, R.condTrials{ctrl}), 'trials', R.condTrials{cc}, ...
+                        'ctrlTrials', R.condTrials{ctrl}, 'bad', R.bad); %#ok<AGROW>
                 end
             end
-            if isempty(rows), uialert(fig, 'No SLM target conditions found.', 'SLM figure'); return; end
+            if isempty(st), uialert(fig, 'No SLM target conditions found.', 'SLM figure'); return; end
+
+            % one row per target cell: a cell stimulated in several blocks is pooled, not repeated
             D = struct();
             D.xy = xy;  D.fov = fov;  D.metric = ddSMetric.Value;  D.roi = roi;
-            D.targets = unique([rows.target], 'stable');
-            nR = numel(rows);
-            D.M = nan(nR, numel(D.targets));
-            for i = 1:nR, D.M(i, :) = rows(i).v(D.targets); end
-            D.rowTarget = [rows.target];
-            D.rowCol = arrayfun(@(t) find(D.targets == t), D.rowTarget);
-            D.rowBlock = {rows.block};
-            D.onV = arrayfun(@(r) r.v(r.target), rows);
-            D.onP = arrayfun(@(r) r.S.p(r.target), rows);
-            D.onAct = arrayfun(@(r) r.S.sig(r.target) && r.S.eff(r.target) > 0, rows);
-            D.onFlag = [rows.flag] ~= 0;
-            D.rowLabel = arrayfun(@(r) sprintf('%s s%d', strrep(r.block, [typ ' '], ''), r.spot), rows, ...
-                'UniformOutput', false);
-            % off-target cells vs distance
+            D.targets = unique([st.target], 'stable');
+            nT = numel(D.targets);
+            Ss = cell(1, nT);
+            D.M = nan(nT, nT);
+            D.nStim = zeros(1, nT);  D.onFlag = false(1, nT);
+            D.rowLabel = cell(1, nT);  D.blockList = cell(1, nT);
+            D.nTrials = zeros(nT, 2);
+            for i = 1:nT
+                dlg.Message = sprintf('Pooling target %d of %d ...', i, nT);
+                m = find([st.target] == D.targets(i));
+                [~, ub] = unique([st(m).bi], 'stable');          % blank trials once per block
+                stimR = [st(m).resp];
+                ctrlR = [st(m(ub)).ctrlResp];
+                Ss{i} = pooledStats(stimR, ctrlR, any([st(m).bad], 2), Pused);
+                vi = pick(Ss{i}, D.metric);
+                D.M(i, :) = vi(D.targets);
+                D.nStim(i) = numel(m);
+                D.onFlag(i) = any([st(m).flag] ~= 0);
+                D.nTrials(i, :) = [size(stimR, 2), size(ctrlR, 2)];
+                bl = unique(cellfun(@(b) strrep(b, [typ ' '], ''), {st(m).block}, 'UniformOutput', false), 'stable');
+                D.blockList{i} = strjoin(bl, ',');
+                D.rowLabel{i} = sprintf('%d (%s)', D.targets(i), D.blockList{i});
+            end
+            D.onV = arrayfun(@(i) pickOne(Ss{i}, D.metric, D.targets(i)), 1:nT);
+            D.onP = arrayfun(@(i) Ss{i}.p(D.targets(i)), 1:nT);
+            D.onAct = arrayfun(@(i) Ss{i}.sig(D.targets(i)) && Ss{i}.eff(D.targets(i)) > 0, 1:nT);
+            D.rowTarget = D.targets;  D.rowCol = 1:nT;
+
+            % off-target cells vs distance (one value per cell per target)
             dd = [];  vv = [];  ss = [];
-            for i = 1:nR
-                tc = rows(i).target;
-                others = setdiff(find(isfinite(rows(i).v)), tc);
+            for i = 1:nT
+                tc = D.targets(i);
+                v = pick(Ss{i}, D.metric);
+                others = setdiff(find(isfinite(v)), tc);
                 others = others(:);
                 dd = [dd; hypot(xy(others, 1) - xy(tc, 1), xy(others, 2) - xy(tc, 2))]; %#ok<AGROW>
-                vv = [vv; rows(i).v(others)]; %#ok<AGROW>
-                ss = [ss; rows(i).S.sig(others) & rows(i).S.eff(others) > 0]; %#ok<AGROW>
+                vv = [vv; v(others)]; %#ok<AGROW>
+                ss = [ss; Ss{i}.sig(others) & Ss{i}.eff(others) > 0]; %#ok<AGROW>
             end
             D.binEdges = 0:20:(max(dd) + 20);
             [~, bn] = histc(dd, D.binEdges); %#ok<HISTC>
             nb = numel(D.binEdges) - 1;
             [D.offMean, D.offSem] = binStats(vv, bn, nb);
             D.offFrac = accumarray(bn(bn > 0), double(ss(bn > 0)), [nb 1], @mean, NaN)';
-            % example target
-            if efSCell.Value > 0 && any(D.rowTarget == efSCell.Value)
-                ie = find(D.rowTarget == efSCell.Value, 1);
+
+            % example target: all its stimulation trials, pooled over blocks
+            if efSCell.Value > 0 && any(D.targets == efSCell.Value)
+                ie = find(D.targets == efSCell.Value, 1);
             else
                 sc = D.onV;  sc(~D.onAct) = -Inf;
                 [~, ie] = max(sc);
             end
-            Bk = getBlock(rows(ie).bi);
-            C = buildConditions(Bk, 'SLM + DMD', typ);
-            R = computeResponses(Bk, C, P);
-            D.ex = rows(ie).target;  D.exLabel = D.rowLabel{ie};
-            D.Xstim = cellTrialsLocal(Bk, R, D.ex, rows(ie).trials);
-            D.Xctrl = cellTrialsLocal(Bk, R, D.ex, rows(ie).ctrlTrials);
+            D.ex = D.targets(ie);  D.exLabel = sprintf('blocks %s', D.blockList{ie});
+            D.Xstim = [];  D.Xctrl = [];
+            m = find([st.target] == D.ex);
+            done = [];
+            for j = m
+                Bk = getBlock(st(j).bi);
+                C = buildConditions(Bk, 'SLM + DMD', typ);
+                R = computeResponses(Bk, C, P);
+                D.Xstim = [D.Xstim; cellTrialsLocal(Bk, R, D.ex, st(j).trials)];
+                if ~ismember(st(j).bi, done)
+                    D.Xctrl = [D.Xctrl; cellTrialsLocal(Bk, R, D.ex, st(j).ctrlTrials)];
+                    done(end+1) = st(j).bi; %#ok<AGROW>
+                end
+            end
             D.t = R.t;  D.pulse = [0 0];  D.win = [R.P.skip, R.P.skip + R.nR] / R.P.fs;
+
             nAct = sum(D.onAct);
-            D.methods = methodsText(R.P, {sprintf('%s blocks: %s', typ, strjoin(unique(D.rowBlock, 'stable'), ', ')), ...
+            D.methods = methodsText(Pused, {sprintf('%s blocks: %s', typ, strjoin(unique({st.block}, 'stable'), ', ')), ...
                 'Only SLM-target conditions without DMD light; control = SLM blank.', ...
-                sprintf('Stimulations: %d of %d unique target cells; activated: %d (%.0f%%); flagged spots: %d', ...
-                nR, numel(D.targets), nAct, 100 * nAct / nR, sum(D.onFlag)), ...
+                ['Each targeted cell appears once. A cell stimulated in several blocks is pooled: all of its ' ...
+                'target trials are compared with the SLM-blank trials of those same blocks.'], ...
+                sprintf('Targeted cells: %d (from %d stimulations; %d cells stimulated in more than one block)', ...
+                nT, numel(st), sum(D.nStim > 1)), ...
+                sprintf('Activated targets: %d of %d (%.0f%%); targets with a flagged spot: %d', ...
+                nAct, nT, 100 * nAct / nT, sum(D.onFlag)), ...
                 sprintf('Example target: cell %d (%s), p = %.3g', D.ex, D.exLabel, D.onP(ie)), ...
-                'Off-target: all other cells, pooled over stimulations, 20-px distance bins.'});
-            D.table = table(D.rowBlock', [rows.spot]', D.rowTarget', D.onFlag', D.onV', D.onP', D.onAct', ...
-                'VariableNames', {'Block', 'Spot', 'TargetCell', 'Flagged', 'OnTargetResponse', 'p', 'Activated'});
-            D.title = sprintf('Holographic (SLM) stimulation: %d stimulations', nR);
+                'Off-target: all other cells, one value per cell per target, 20-px distance bins.'});
+            D.table = table(D.targets', D.nStim', D.blockList', D.onFlag', D.nTrials(:, 1), D.nTrials(:, 2), ...
+                D.onV', D.onP', D.onAct', 'VariableNames', {'TargetCell', 'nStimulations', 'Blocks', ...
+                'Flagged', 'nTargetTrials', 'nBlankTrials', 'OnTargetResponse', 'p', 'Activated'});
+            D.title = sprintf('Holographic (SLM) stimulation: %d targeted cells', nT);
             figData.slm = D;
             safeDelete(dlg);
             drawSLM(pnlS, D, styleOpts());
-            setStatus(sprintf('SLM figure: %d of %d stimulations activated their target.', nAct, nR));
+            setStatus(sprintf('SLM figure: %d of %d targeted cells activated (%d stimulated in several blocks, pooled).', ...
+                nAct, nT, sum(D.nStim > 1)));
         catch err
             uialert(fig, err.message, 'SLM figure');
         end
@@ -785,7 +797,7 @@ xlabel(ax, 'Time from onset (s)');  ylabel(ax, 'Puff trial');
 title(ax, sprintf('Cell %d, single trials', D.ex), 'FontWeight', 'normal');
 panelLetter(ax, 'c');
 
-ax = nexttile(tl, 5);
+ax = nexttile(tl, 5, [1 2]);
 A = D.pop(D.popOrder, :);
 imagesc(ax, D.t, 1:size(A, 1), A);
 colormap(ax, bwr(256));  l3 = robustAbsMax(A(:));  ax.CLim = [-l3 l3];
@@ -799,22 +811,6 @@ ax.YDir = 'reverse';
 xlabel(ax, 'Time from onset (s)');  ylabel(ax, 'Cells (sorted by response)');
 title(ax, 'All cells, puff trials', 'FontWeight', 'normal');
 panelLetter(ax, 'd');
-
-ax = nexttile(tl, 6);
-x = 1:numel(D.sumUp);
-hold(ax, 'on');
-b1 = bar(ax, x, 100 * D.sumUp, 0.7, 'FaceColor', o.exc, 'EdgeColor', 'none');
-b2 = bar(ax, x, -100 * D.sumDn, 0.7, 'FaceColor', o.inh, 'EdgeColor', 'none');
-if ~isempty(D.sumSel)
-    bar(ax, D.sumSel, 100 * D.sumUp(D.sumSel), 0.7, 'FaceColor', 'none', 'EdgeColor', 'k', 'LineWidth', 1);
-end
-yline(ax, 0, 'k-');
-hold(ax, 'off');
-ax.XTick = x;  ax.XTickLabel = D.sumNames;
-ylabel(ax, '% of cells');
-legend(ax, [b1 b2], {'excited', 'inhibited'}, 'Box', 'off', 'Location', 'best');
-title(ax, 'Responsive cells per puff block', 'FontWeight', 'normal');
-panelLetter(ax, 'e');
 title(tl, D.title, 'FontWeight', 'bold');
 finishFigure(parent, o);
 end
@@ -844,7 +840,7 @@ for k = 1:2
     panelLetter(ax, char('d' + k - 1));
 end
 [aom, o2] = sort(D.aom);
-ax = nexttile(tl, 3);
+ax = nexttile(tl, 3, [2 1]);
 hold(ax, 'on');
 for k = 1:2
     plot(ax, aom, 100 * D.doseFrac(o2, k), '-o', 'Color', roiColor(k), 'MarkerFaceColor', roiColor(k), ...
@@ -856,17 +852,6 @@ legend(ax, {'roi 1', 'roi 2'}, 'Box', 'off', 'Location', 'northwest');
 title(ax, 'Fraction excited vs power', 'FontWeight', 'normal');
 if all(isfinite(aom)), ax.XTick = aom; end
 panelLetter(ax, 'c');
-ax = nexttile(tl, 6);
-hold(ax, 'on');
-for k = 1:2
-    errorbar(ax, aom, D.doseMag(o2, k), D.doseSem(o2, k), '-o', 'Color', roiColor(k), ...
-        'MarkerFaceColor', roiColor(k), 'MarkerSize', 4, 'LineWidth', 1);
-end
-hold(ax, 'off');
-xlabel(ax, 'AOM power (%)');  ylabel(ax, '\DeltaF/F of excited cells');
-title(ax, 'Response size vs power', 'FontWeight', 'normal');
-if all(isfinite(aom)), ax.XTick = aom; end
-panelLetter(ax, 'f');
 title(tl, D.title, 'FontWeight', 'bold');
 finishFigure(parent, o);
 end
@@ -878,11 +863,11 @@ names = {'whisker only', 'DMD only', 'both'};
 nC = size(D.xy, 1);
 ax = nexttile(tl, 1);
 hold(ax, 'on');
-nn = D.cat == 0;
+nn = D.category == 0;
 scatter(ax, D.xy(nn, 1), D.xy(nn, 2), 6, [0.82 0.82 0.82], 'filled');
 hs = gobjects(1, 3);
 for k = 1:3
-    m = D.cat == k;
+    m = D.category == k;
     hs(k) = scatter(ax, D.xy(m, 1), D.xy(m, 2), 16, cols(k, :), 'filled', 'MarkerEdgeColor', [0.2 0.2 0.2], ...
         'LineWidth', 0.25);
 end
@@ -911,9 +896,9 @@ panelLetter(ax, 'b');
 ax = nexttile(tl, 3);
 hold(ax, 'on');
 v = D.valid;
-scatter(ax, D.wBest(v & D.cat == 0), D.dBest(v & D.cat == 0), 6, [0.75 0.75 0.75], 'filled');
+scatter(ax, D.wBest(v & D.category == 0), D.dBest(v & D.category == 0), 6, [0.75 0.75 0.75], 'filled');
 for k = 1:3
-    m = v & D.cat == k;
+    m = v & D.category == k;
     scatter(ax, D.wBest(m), D.dBest(m), 12, cols(k, :), 'filled');
 end
 xline(ax, 0, 'k:');  yline(ax, 0, 'k:');
@@ -923,7 +908,7 @@ title(ax, sprintf('r = %.2f, p = %.2g', D.rBest, D.pBest), 'FontWeight', 'normal
 panelLetter(ax, 'c');
 
 ax = nexttile(tl, 4);
-m = D.cat == 3 & isfinite(D.wIdx) & isfinite(D.dIdx);
+m = D.category == 3 & isfinite(D.wIdx) & isfinite(D.dIdx);
 hold(ax, 'on');
 scatter(ax, D.wIdx(m), D.dIdx(m), 14, cols(3, :), 'filled', 'MarkerEdgeColor', [0.2 0.2 0.2], 'LineWidth', 0.25);
 xline(ax, 0, 'k:');  yline(ax, 0, 'k:');
@@ -941,7 +926,7 @@ end
 
 function drawSLM(parent, D, o)
 tl = newLayout(parent, 3, 3);
-nR = size(D.M, 1);  nT = numel(D.targets);
+nR = size(D.M, 1);  nT = numel(D.targets);   % square: one row and one column per targeted cell
 ax = nexttile(tl, 1, [2 2]);
 imagesc(ax, D.M);
 colormap(ax, bwr(256));
@@ -952,10 +937,6 @@ hold(ax, 'on');
 for i = 1:nR
     rectangle(ax, 'Position', [D.rowCol(i) - 0.5, i - 0.5, 1, 1], 'EdgeColor', 'k', 'LineWidth', 0.75);
 end
-chg = find(~strcmp(D.rowBlock(1:end-1), D.rowBlock(2:end)));
-for i = chg(:)'
-    yline(ax, i + 0.5, '-', 'Color', [0.5 0.5 0.5], 'LineWidth', 0.25);
-end
 hold(ax, 'off');
 ax.YDir = 'reverse';  ax.XLim = [0.5 nT + 0.5];  ax.YLim = [0.5 nR + 0.5];
 if nT <= 60, ax.XTick = 1:nT; ax.XTickLabel = string(D.targets); ax.XTickLabelRotation = 90;
@@ -963,8 +944,8 @@ else, ax.XTick = []; end
 if nR <= 60, ax.YTick = 1:nR; ax.YTickLabel = D.rowLabel;
 else, ax.YTick = []; end
 ax.TickLength = [0 0];
-xlabel(ax, 'Targeted cell');  ylabel(ax, 'Stimulation (block, spot)');
-title(ax, 'Response of every targeted cell to every stimulation (box = on-target)', 'FontWeight', 'normal');
+xlabel(ax, 'Responding targeted cell');  ylabel(ax, 'Stimulated cell (blocks)');
+title(ax, 'Each targeted cell''s response to stimulation of every target (diagonal = on-target)', 'FontWeight', 'normal');
 panelLetter(ax, 'a');
 
 ax = nexttile(tl, 3);
@@ -979,7 +960,7 @@ if ~isempty(fl), plot(ax, fl, vs(fl), 'kx', 'MarkerSize', 4); end
 yline(ax, 0, 'k-');
 hold(ax, 'off');
 ax.XLim = [0 nR + 1];
-xlabel(ax, 'Stimulation (sorted)');
+xlabel(ax, 'Targeted cell (sorted)');
 if strcmp(D.metric, 'z'), ylabel(ax, 'On-target z'); else, ylabel(ax, 'On-target \DeltaF/F'); end
 title(ax, sprintf('%d of %d targets activated', sum(D.onAct), nR), 'FontWeight', 'normal');
 panelLetter(ax, 'b');
@@ -1025,6 +1006,28 @@ end
 %% ====================================================================== figure helpers
 function safeDelete(h)
 if ~isempty(h) && isvalid(h), delete(h); end
+end
+
+function S = pooledStats(stimR, ctrlR, bad, P)
+% Stats of pooled target trials vs pooled blank trials (cells x trials each), using the
+% same contrastStats as for single blocks.
+Rp.M = [mean(stimR, 2, 'omitnan'), mean(ctrlR, 2, 'omitnan')];
+Rp.SD = [std(stimR, 0, 2, 'omitnan'), std(ctrlR, 0, 2, 'omitnan')];
+Rp.N = [size(stimR, 2), size(ctrlR, 2)];
+Rp.P = P;
+Rp.bad = bad(:);
+Rp.pSR = nan(size(stimR, 1), 2);
+if isfield(P, 'test') && strcmp(P.test, 'signrank')
+    for k = find(~Rp.bad)'
+        Rp.pSR(k, 1) = signrankP(stimR(k, :));
+    end
+end
+S = contrastStats(Rp, 1, 2);
+end
+
+function x = pickOne(S, metric, k)
+v = pick(S, metric);
+x = v(k);
 end
 
 function v = pick(S, metric)
