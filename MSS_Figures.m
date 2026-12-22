@@ -44,6 +44,7 @@ blocks = [];  logNotes = [];  cellLoc = [];  roi = [];  roiMsg = '';
 excl = struct('type', {}, 'nums', {});           % excluded blocks (mss_exclusions.txt)
 cache = struct('key', {}, 'B', {});
 figData = struct('whisker', [], 'dmd', [], 'compare', [], 'slm', [], 'slmdmd', [], 'tuning', []);
+climOv = struct('tab', {}, 'key', {}, 'lim', {});   % user colorbar limits, per tab and panel letter
 xy = [];  fov = 512;
 EXC = [0.80 0.15 0.15];  INH = [0.15 0.35 0.75];  GRY = [0.75 0.75 0.75];
 
@@ -89,7 +90,7 @@ efAlpha = addField('Alpha', numField(0.05, [1e-6 0.5]));
 cbFDR   = addWide(uicheckbox(ctl, 'Text', 'FDR-correct across cells (Benjamini-Hochberg)', 'Value', true, ...
     'ValueChangedFcn', @(~,~) settingsChanged()));
 
-addHeader('Figure style and export');
+addHeader('Figure style');
 efW     = addField('Width (cm)', uieditfield(ctl, 'numeric', 'Value', 18, 'Limits', [4 60]));
 efH     = addField('Height (cm)', uieditfield(ctl, 'numeric', 'Value', 11, 'Limits', [3 60]));
 efFontSz = addField('Font size (pt)', uieditfield(ctl, 'numeric', 'Value', 7, 'Limits', [4 24]));
@@ -97,6 +98,20 @@ ddFont  = addField('Font', uidropdown(ctl, 'Items', {'Arial', 'Helvetica', 'Cali
 efScale = addField('Scale bar (px)', uieditfield(ctl, 'numeric', 'Value', 100, 'Limits', [0 2000]));
 efScale.Tooltip = 'Length of the scale bar on maps, in pixels (0 = none).';
 efScaleLbl = addField('Scale bar label', uieditfield(ctl, 'text', 'Value', '100 px'));
+addHeader('Colorbar limits (current tab)');
+ddCb = addWide(uidropdown(ctl, 'Items', {'(press Update in a tab)'}, 'ItemsData', {''}, ...
+    'ValueChangedFcn', @(~,~) cbSelected()));
+ddCb.Tooltip = 'Colorbars of the figure in the current tab, by panel letter.';
+efCbMin = addField('Min', uieditfield(ctl, 'numeric', 'Value', -1));
+efCbMax = addField('Max', uieditfield(ctl, 'numeric', 'Value', 1));
+gCbB = uigridlayout(ctl, [1 2]);  gCbB.Padding = [0 0 0 0];  gCbB.ColumnSpacing = 4;
+addWide(gCbB, 24);
+uibutton(gCbB, 'Text', 'Apply', 'ButtonPushedFcn', @(~,~) cbApply(), ...
+    'Tooltip', 'Use these limits for this colorbar (also in exports and redraws).');
+uibutton(gCbB, 'Text', 'Auto', 'ButtonPushedFcn', @(~,~) cbAuto(), ...
+    'Tooltip', 'Go back to automatic limits for this colorbar.');
+
+addHeader('Export');
 efOut   = addWide(uieditfield(ctl, 'text', 'Value', ''), 22);
 efOut.Tooltip = 'Output folder for exported figures.';
 addWide(uibutton(ctl, 'Text', 'Export current figure', 'FontWeight', 'bold', ...
@@ -104,7 +119,7 @@ addWide(uibutton(ctl, 'Text', 'Export current figure', 'FontWeight', 'bold', ...
 lblStatus = addWide(uilabel(ctl, 'Text', '', 'WordWrap', 'on', 'FontSize', 11, ...
     'FontColor', [0.3 0.3 0.3], 'VerticalAlignment', 'top'), 60);
 
-tabs = uitabgroup(mainGrid);
+tabs = uitabgroup(mainGrid, 'SelectionChangedFcn', @(~,~) refreshCb());
 tabs.Layout.Column = 2;
 
 % ---- Whisker tab
@@ -160,7 +175,10 @@ gSc = ctlRow(gS, {'Example target (0 = auto)', 60, 'Matrix / map metric', 170, '
 gSc.Layout.Column = [1 2];
 efSCell = uieditfield(gSc, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
 efSCell.Layout.Column = 2;
-ddSMetric = uidropdown(gSc, 'Items', {'z vs SLM blank', 'dF/F minus SLM blank'}, 'ItemsData', {'z', 'd'});
+ddSMetric = uidropdown(gSc, 'Items', {'dF/F (response - baseline)', 'z vs SLM blank', 'dF/F minus SLM blank'}, ...
+    'ItemsData', {'m', 'z', 'd'}, 'Value', 'm');
+ddSMetric.Tooltip = ['Value shown in the matrix and plots. dF/F (response - baseline): mean over target trials ' ...
+    'of (response window - pre-onset baseline) / F0, no blank subtracted. Significance is always vs SLM blank.'];
 ddSMetric.Layout.Column = 4;
 b = uibutton(gSc, 'Text', 'Update', 'FontWeight', 'bold', 'ButtonPushedFcn', @(~,~) updateSLM());
 b.Layout.Column = 6;
@@ -484,8 +502,12 @@ openFolder(dataDir);
         S.condLabels = C.labels;
     end
 
-    function o = styleOpts()
+    function o = styleOpts(key)
         o.font = ddFont.Value;  o.fs = efFontSz.Value;
+        o.clim = struct('key', {}, 'lim', {});
+        if nargin > 0 && ~isempty(climOv)
+            o.clim = rmfield(climOv(strcmp({climOv.tab}, key)), 'tab');
+        end
         o.scale = efScale.Value;  o.scaleLbl = efScaleLbl.Value;
         o.slmOnlyAct = cbSAct.Value;
         o.exc = EXC;  o.inh = INH;  o.gry = GRY;
@@ -596,7 +618,7 @@ openFolder(dataDir);
                 sprintf('Example cell: %d (p = %.3g)', D.ex, S.p(D.ex))});
             D.table = cellTable(S, xy, D.bad);
             figData.whisker = D;
-            drawWhisker(pnlW, D, styleOpts());
+            drawWhisker(pnlW, D, styleOpts('whisker'));  refreshCb();
             setStatus(sprintf('Whisker figure: %d of %d cells excited.', sum(S.sig & S.eff > 0), sum(isfinite(S.p))));
         catch err
             uialert(fig, err.message, 'Whisker figure');
@@ -624,6 +646,15 @@ openFolder(dataDir);
                 [D.Xstim{k}, D.Xctrl{k}] = partTraces(D.parts{k}, D.ex(k));
             end
             D.xy = xy;  D.fov = fov;
+            % (f) response vs distance from the centre of each DMD roi
+            [D.roiCtr, D.roiRad] = roiCenters(roi);
+            D.dist = nan(size(xy, 1), 2);  D.distRho = nan(1, 2);  D.distP = nan(1, 2);
+            for k = 1:2
+                if any(isnan(D.roiCtr(k, :))), continue; end
+                D.dist(:, k) = hypot(xy(:, 1) - D.roiCtr(k, 1), xy(:, 2) - D.roiCtr(k, 2));
+                ok = isfinite(D.v{k}) & ~D.bad(:);
+                [D.distRho(k), D.distP(k)] = corrP(rankAvg(D.dist(ok, k)), rankAvg(D.v{k}(ok)));
+            end
             D.pulse = [0 0.02];  D.win = [D.P.skip, D.P.skip + round(D.P.resp * D.P.fs)] / D.P.fs;
             if src > 0
                 % fraction excited vs AOM power over all DMD-only blocks
@@ -675,7 +706,12 @@ openFolder(dataDir);
                 sum(D.S{1}.sig & D.S{1}.eff > 0), sum(D.S{1}.sig & D.S{1}.eff < 0), ...
                 sum(D.S{2}.sig & D.S{2}.eff > 0), sum(D.S{2}.sig & D.S{2}.eff < 0), testName(D.P)), ...
                 sprintf('Trials: roi 1 %d, roi 2 %d, no DMD %d', D.nStim(1), D.nStim(2), D.nCtrl), ...
-                sprintf('Example cells: roi 1 %d, roi 2 %d', D.ex(1), D.ex(2)), doseTxt, roiMsg});
+                sprintf('Example cells: roi 1 %d, roi 2 %d', D.ex(1), D.ex(2)), doseTxt, roiMsg, ...
+                sprintf(['Response vs distance from DMD roi centre (centroid of the roi mask in the 1x FOV, ' ...
+                'mapped to 2x pixels; roi 1 at (%.0f, %.0f), equivalent radius %.0f px; roi 2 at (%.0f, %.0f), ' ...
+                'radius %.0f px). Spearman rho (all analysed cells): roi 1 %.3f (p = %.3g), roi 2 %.3f (p = %.3g). ' ...
+                'Line: mean +/- SEM in distance bins.'], D.roiCtr(1, :), D.roiRad(1), D.roiCtr(2, :), D.roiRad(2), ...
+                D.distRho(1), D.distP(1), D.distRho(2), D.distP(2))});
             T1 = cellTable(D.S{1}, xy, D.bad);  T2 = cellTable(D.S{2}, xy, D.bad);
             T1.Properties.VariableNames(4:end) = strcat('roi1_', T1.Properties.VariableNames(4:end));
             T2.Properties.VariableNames(4:end) = strcat('roi2_', T2.Properties.VariableNames(4:end));
@@ -683,8 +719,12 @@ openFolder(dataDir);
             if ~isempty(roi) && numel(roi.cellRoi) == size(D.table, 1)
                 D.table.DMD_ROI = roi.cellRoi;
             end
+            if size(D.dist, 1) == size(D.table, 1)
+                D.table.dist_roi1_centre_px = D.dist(:, 1);
+                D.table.dist_roi2_centre_px = D.dist(:, 2);
+            end
             figData.dmd = D;
-            drawDMD(pnlD, D, styleOpts());
+            drawDMD(pnlD, D, styleOpts('dmd'));  refreshCb();
             setStatus('DMD figure updated.');
         catch err
             uialert(fig, err.message, 'DMD figure');
@@ -769,7 +809,7 @@ openFolder(dataDir);
                 'Category_0none_1whisker_2DMD_3both', 'zA', 'zB', 'zROI1', 'zROI2', 'pA', 'pB', ...
                 'pROI1', 'pROI2', 'WhiskerPrefIdx', 'DMDPrefIdx'});
             figData.compare = D;
-            drawCompare(pnlC, D, styleOpts());
+            drawCompare(pnlC, D, styleOpts('compare'));  refreshCb();
             setStatus(sprintf('Whisker vs DMD: overlap %d (expected %.1f), p = %.3g.', k, D.expected, D.pOverlap));
         catch err
             uialert(fig, err.message, 'Whisker vs DMD figure');
@@ -885,6 +925,10 @@ openFolder(dataDir);
             nAct = sum(D.onAct);
             D.methods = methodsText(Pused, {sprintf('%s blocks: %s', typ, strjoin(unique({st.block}, 'stable'), ', ')), ...
                 'Only SLM-target conditions without DMD light; control = SLM blank.', ...
+                ['Values shown: ' ternary(strcmp(D.metric, 'm'), ['mean over target trials of dF/F = ' ...
+                '(response window - pre-onset baseline) / F0, no blank subtracted'], ternary(strcmp(D.metric, 'z'), ...
+                'z = (target mean - blank mean) / blank SD', 'dF/F target mean minus SLM-blank mean')) ...
+                '. Significance (activated targets, responders) is always target trials vs SLM-blank trials.'], ...
                 ['Each targeted cell appears once. A cell stimulated in several blocks is pooled: all of its ' ...
                 'target trials are compared with the SLM-blank trials of those same blocks.'], ...
                 sprintf('Targeted cells: %d (from %d stimulations; %d cells stimulated in more than one block)', ...
@@ -899,7 +943,7 @@ openFolder(dataDir);
             D.title = sprintf('Holographic (SLM) stimulation: %d targeted cells', nT);
             figData.slm = D;
             safeDelete(dlg);
-            drawSLM(pnlS, D, styleOpts());
+            drawSLM(pnlS, D, styleOpts('slm'));  refreshCb();
             setStatus(sprintf('SLM figure: %d of %d targeted cells activated (%d stimulated in several blocks, pooled).', ...
                 nAct, nT, sum(D.nStim > 1)));
         catch err
@@ -908,7 +952,7 @@ openFolder(dataDir);
     end
 
     function redrawSLM()
-        if ~isempty(figData.slm), drawSLM(pnlS, figData.slm, styleOpts()); end
+        if ~isempty(figData.slm), drawSLM(pnlS, figData.slm, styleOpts('slm'));  refreshCb(); end
     end
 
 %% ================================================================== SLM + DMD
@@ -1070,7 +1114,7 @@ openFolder(dataDir);
             D.title = sprintf('SLM + DMD vs DMD alone (%d targets, %d activated)', nT, sum(a));
             figData.slmdmd = D;
             safeDelete(dlg);
-            drawSD(pnlSD, D, styleOpts());
+            drawSD(pnlSD, D, styleOpts('slmdmd'));  refreshCb();
             setStatus(sprintf('SLM + DMD figure: %d targets (%d activated).', nT, sum(a)));
         catch err
             uialert(fig, err.message, 'SLM + DMD figure');
@@ -1207,7 +1251,7 @@ openFolder(dataDir);
             D.title = 'DMD pattern preference of targets and the cells they affect';
             figData.tuning = D;
             safeDelete(dlg);
-            drawTN(pnlTN, D, styleOpts());
+            drawTN(pnlTN, D, styleOpts('tuning'));  refreshCb();
             setStatus(sprintf('DMD tuning figure: %d targets with a preference.', numel(D.targets)));
         catch err
             uialert(fig, err.message, 'DMD tuning figure');
@@ -1215,15 +1259,76 @@ openFolder(dataDir);
     end
 
 %% ================================================================== export
-    function exportCurrent()
+    function [key, fn, pnl] = tabInfo()
         t = tabs.SelectedTab;
-        if t == tabW, key = 'whisker'; fn = @drawWhisker;
-        elseif t == tabD, key = 'dmd'; fn = @drawDMD;
-        elseif t == tabC, key = 'compare'; fn = @drawCompare;
-        elseif t == tabSD, key = 'slmdmd'; fn = @drawSD;
-        elseif t == tabTN, key = 'tuning'; fn = @drawTN;
-        else, key = 'slm'; fn = @drawSLM;
+        if t == tabW, key = 'whisker'; fn = @drawWhisker; pnl = pnlW;
+        elseif t == tabD, key = 'dmd'; fn = @drawDMD; pnl = pnlD;
+        elseif t == tabC, key = 'compare'; fn = @drawCompare; pnl = pnlC;
+        elseif t == tabSD, key = 'slmdmd'; fn = @drawSD; pnl = pnlSD;
+        elseif t == tabTN, key = 'tuning'; fn = @drawTN; pnl = pnlTN;
+        else, key = 'slm'; fn = @drawSLM; pnl = pnlS;
         end
+    end
+    function refreshCb()
+        % List the colorbars of the current tab's figure in the dropdown
+        [key, ~, pnl] = tabInfo();
+        L = cbList(pnl);
+        if isempty(L)
+            ddCb.Items = {'(press Update in this tab)'};  ddCb.ItemsData = {''};  ddCb.Value = '';
+            return
+        end
+        fixedKeys = {};
+        if ~isempty(climOv), fixedKeys = {climOv(strcmp({climOv.tab}, key)).key}; end
+        items = cell(1, numel(L));
+        for i = 1:numel(L)
+            lab = strrep(L(i).label, '\Delta', char(916));
+            if any(strcmp(fixedKeys, L(i).key)), lab = [lab ' (fixed)']; end %#ok<AGROW>
+            items{i} = sprintf('%s: %s', L(i).key, lab);
+        end
+        prev = ddCb.Value;
+        ddCb.Items = items;  ddCb.ItemsData = {L.key};
+        if any(strcmp({L.key}, prev)), ddCb.Value = prev; end
+        cbSelected();
+    end
+    function cbSelected()
+        [~, ~, pnl] = tabInfo();
+        L = cbList(pnl);
+        i = find(strcmp({L.key}, ddCb.Value), 1);
+        if isempty(i), return; end
+        lim = L(i).ax.CLim;
+        efCbMin.Value = lim(1);  efCbMax.Value = lim(2);
+    end
+    function cbApply()
+        [key, ~, pnl] = tabInfo();
+        L = cbList(pnl);
+        i = find(strcmp({L.key}, ddCb.Value), 1);
+        if isempty(i), return; end
+        lo = efCbMin.Value;  hi = efCbMax.Value;
+        if ~(hi > lo)
+            uialert(fig, 'Max must be larger than min.', 'Colorbar limits');
+            return
+        end
+        if ~isempty(climOv)
+            climOv(strcmp({climOv.tab}, key) & strcmp({climOv.key}, L(i).key)) = [];
+        end
+        climOv(end+1) = struct('tab', key, 'key', L(i).key, 'lim', [lo hi]);
+        L(i).ax.CLim = [lo hi];
+        refreshCb();
+        setStatus(sprintf('Panel %s colorbar fixed to [%g %g] (kept for redraws and exports).', L(i).key, lo, hi));
+    end
+    function cbAuto()
+        [key, fn, pnl] = tabInfo();
+        k = ddCb.Value;
+        if isempty(k) || isempty(climOv), return; end
+        m = strcmp({climOv.tab}, key) & strcmp({climOv.key}, k);
+        if ~any(m), return; end
+        climOv(m) = [];
+        if ~isempty(figData.(key)), fn(pnl, figData.(key), styleOpts(key)); end
+        refreshCb();
+        setStatus(sprintf('Panel %s colorbar back to automatic limits.', k));
+    end
+    function exportCurrent()
+        [key, fn] = tabInfo();
         D = figData.(key);
         if isempty(D)
             uialert(fig, 'Press Update in this tab first.', 'Export');
@@ -1237,7 +1342,7 @@ openFolder(dataDir);
             'Position', [2 2 efW.Value efH.Value], 'PaperUnits', 'centimeters', ...
             'PaperSize', [efW.Value efH.Value]);
         try
-            fn(f, D, styleOpts());
+            fn(f, D, styleOpts(key));
             exportgraphics(f, [base '.pdf'], 'ContentType', 'vector', 'BackgroundColor', 'white');
             exportgraphics(f, [base '.png'], 'Resolution', 600, 'BackgroundColor', 'white');
             savefig(f, [base '.fig']);
@@ -1264,15 +1369,47 @@ if isa(parent, 'matlab.ui.Figure'), clf(parent); else, delete(parent.Children); 
 tl = tiledlayout(parent, r, c, 'TileSpacing', 'compact', 'Padding', 'compact');
 end
 
+function cb = addCb(ax, varargin)
+% colorbar that remembers its axes, so its limits can be listed and changed by panel letter
+cb = colorbar(ax, varargin{:});
+cb.UserData = ax;  cb.Tag = 'mssColorbar';
+end
+function L = cbList(parent)
+L = struct('key', {}, 'label', {}, 'ax', {});
+cbs = findall(parent, 'Tag', 'mssColorbar');
+for i = 1:numel(cbs)
+    ax = cbs(i).UserData;
+    if isempty(ax) || ~isgraphics(ax), continue; end
+    t = findall(ax, 'Tag', 'panelLetter');
+    if isempty(t), k = sprintf('#%d', i); else, k = char(t(1).String); end
+    lab = cbs(i).Label.String;
+    if iscell(lab), lab = strjoin(lab, ' '); end
+    L(end+1) = struct('key', k, 'label', char(lab), 'ax', ax); %#ok<AGROW>
+end
+if ~isempty(L)
+    [~, o] = sort({L.key});  L = L(o);
+end
+end
 function finishFigure(parent, o)
 set(findall(parent, '-property', 'FontName'), 'FontName', o.font);
 set(findall(parent, '-property', 'FontSize'), 'FontSize', o.fs);
 set(findall(parent, 'Tag', 'panelLetter'), 'FontSize', o.fs + 3);
 set(findall(parent, 'Type', 'axes'), 'TickDir', 'out', 'LineWidth', 0.5, 'Box', 'off');
+if isfield(o, 'clim') && ~isempty(o.clim)          % user-set colorbar limits, by panel letter
+    L = cbList(parent);
+    for i = 1:numel(L)
+        j = find(strcmp({o.clim.key}, L(i).key), 1);
+        if ~isempty(j), L(i).ax.CLim = o.clim(j).lim; end
+    end
+end
 end
 
 function panelLetter(ax, s)
-text(ax, -0.14, 1.08, s, 'Units', 'normalized', 'FontWeight', 'bold', 'Tag', 'panelLetter', ...
+% Offsets are fractions of the axes, so divide by the tile span: a panel spanning 2 columns
+% (or rows) gets its letter at the same distance from the axes as a single-tile panel.
+sp = [1 1];
+try, sp = double(ax.Layout.TileSpan); catch, end
+text(ax, -0.14 / sp(2), 1 + 0.08 / sp(1), s, 'Units', 'normalized', 'FontWeight', 'bold', 'Tag', 'panelLetter', ...
     'HorizontalAlignment', 'left', 'VerticalAlignment', 'bottom', 'Clipping', 'off');
 end
 
@@ -1370,7 +1507,7 @@ plot(ax, D.xy(D.ex, 1), D.xy(D.ex, 2), 'o', 'MarkerSize', 9, 'Color', 'k', 'Line
 text(ax, D.xy(D.ex, 1) + 12, D.xy(D.ex, 2), sprintf('%d', D.ex));
 hold(ax, 'off');
 mapAxes(ax, D.fov, o);
-cb = colorbar(ax, 'southoutside');
+cb = addCb(ax, 'southoutside');
 if strcmp(D.metric, 'z'), cb.Label.String = 'Response (z vs no puff)';
 else, cb.Label.String = '\DeltaF/F (puff - no puff)'; end
 title(ax, sprintf('Responsive cells (%d excited, %d inhibited)', sum(sig & D.S.eff > 0), ...
@@ -1386,7 +1523,7 @@ ax = nexttile(tl, 3);
 if ~isempty(D.Xstim)
     imagesc(ax, D.t, 1:size(D.Xstim, 1), D.Xstim);
     colormap(ax, bwr(256));  l2 = robustAbsMax(D.Xstim(:));  ax.CLim = [-l2 l2];
-    cb = colorbar(ax);  cb.Label.String = '\DeltaF/F';
+    cb = addCb(ax);  cb.Label.String = '\DeltaF/F';
     ax.YDir = 'reverse';  ax.YLim = [0.5 size(D.Xstim, 1) + 0.5];
 end
 xlabel(ax, 'Time from onset (s)');  ylabel(ax, 'Puff trial');
@@ -1397,7 +1534,7 @@ ax = nexttile(tl, 5, [1 2]);
 A = D.pop(D.popOrder, :);
 imagesc(ax, D.t, 1:size(A, 1), A);
 colormap(ax, bwr(256));  l3 = robustAbsMax(A(:));  ax.CLim = [-l3 l3];
-cb = colorbar(ax);  cb.Label.String = 'Mean \DeltaF/F';
+cb = addCb(ax);  cb.Label.String = 'Mean \DeltaF/F';
 hold(ax, 'on');
 xline(ax, 0, 'k:');
 nEx = find(D.popSig, 1, 'last');
@@ -1424,7 +1561,7 @@ for k = 1:2
     plot(ax, D.xy(D.ex(k), 1), D.xy(D.ex(k), 2), 'o', 'MarkerSize', 9, 'Color', 'k', 'LineWidth', 1);
     hold(ax, 'off');
     mapAxes(ax, D.fov, o);
-    cb = colorbar(ax);
+    cb = addCb(ax);
     if strcmp(D.metric, 'z'), cb.Label.String = ['z vs ' lower(D.ctrlName)]; else, cb.Label.String = ['\DeltaF/F - ' lower(D.ctrlName)]; end
     title(ax, sprintf('DMD roi %d: %d excited, %d inhibited', k, sum(sg{k} & D.S{k}.eff > 0), ...
         sum(sg{k} & D.S{k}.eff < 0)), 'FontWeight', 'normal');
@@ -1435,7 +1572,7 @@ for k = 1:2
     title(ax, sprintf('Example cell %d (roi %d)', D.ex(k), k), 'FontWeight', 'normal');
     panelLetter(ax, char('d' + k - 1));
 end
-ax = nexttile(tl, 3, [2 1]);
+ax = nexttile(tl, 3);
 hold(ax, 'on');
 if D.doseIsAOM
     [x, o2] = sort(D.doseX);
@@ -1461,6 +1598,10 @@ hold(ax, 'off');
 ylabel(ax, '% of cells excited');
 legend(ax, {'roi 1', 'roi 2'}, 'Box', 'off', 'Location', 'northwest');
 panelLetter(ax, 'c');
+
+ax = nexttile(tl, 6);
+distPanel(ax, D, sg);
+panelLetter(ax, 'f');
 title(tl, D.title, 'FontWeight', 'bold');
 finishFigure(parent, o);
 end
@@ -1563,8 +1704,12 @@ end
 imagesc(ax, Mk);
 colormap(ax, bwr(256));
 lim = robustAbsMax(Mk(:));  ax.CLim = [-lim lim];
-cb = colorbar(ax);
-if strcmp(D.metric, 'z'), cb.Label.String = 'Response (z vs SLM blank)'; else, cb.Label.String = '\DeltaF/F - blank'; end
+cb = addCb(ax);
+switch D.metric
+    case 'z', cb.Label.String = 'Response (z vs SLM blank)';
+    case 'm', cb.Label.String = '\DeltaF/F (response - baseline)';
+    otherwise, cb.Label.String = '\DeltaF/F - blank';
+end
 hold(ax, 'on');
 for i = 1:nR
     rectangle(ax, 'Position', [i - 0.5, i - 0.5, 1, 1], 'EdgeColor', 'k', 'LineWidth', 0.75);
@@ -1598,7 +1743,9 @@ yline(ax, 0, 'k-');
 hold(ax, 'off');
 ax.XLim = [0 nAll + 1];
 xlabel(ax, 'Targeted cell (sorted)');
-if strcmp(D.metric, 'z'), ylabel(ax, 'On-target z'); else, ylabel(ax, 'On-target \DeltaF/F'); end
+if strcmp(D.metric, 'z'), ylabel(ax, 'On-target z');
+elseif strcmp(D.metric, 'm'), ylabel(ax, 'On-target \DeltaF/F (resp - base)');
+else, ylabel(ax, 'On-target \DeltaF/F - blank'); end
 title(ax, sprintf('%d of %d targets activated', sum(D.onAct), nAll), 'FontWeight', 'normal');
 panelLetter(ax, 'b');
 
@@ -1616,7 +1763,7 @@ drawRoiOutlines(ax, D.roi, size(D.xy, 1));
 hold(ax, 'off');
 colormap(ax, bwr(256));  l2 = robustAbsMax(mv);  ax.CLim = [-l2 l2];
 mapAxes(ax, D.fov, o);
-cb = colorbar(ax);  cb.Label.String = 'On-target response';
+cb = addCb(ax);  cb.Label.String = 'On-target response';
 title(ax, 'Targeted cells', 'FontWeight', 'normal');
 panelLetter(ax, 'd');
 
@@ -1634,7 +1781,9 @@ shadedTrace(ax, ctr, offMean, offSem, [0.2 0.2 0.2]);
 yline(ax, 0, 'k:');
 hold(ax, 'off');
 xlabel(ax, 'Distance from target (px)');
-if strcmp(D.metric, 'z'), ylabel(ax, 'Non-target response (z)'); else, ylabel(ax, 'Non-target \DeltaF/F'); end
+if strcmp(D.metric, 'z'), ylabel(ax, 'Non-target response (z)');
+elseif strcmp(D.metric, 'm'), ylabel(ax, 'Non-target \DeltaF/F (resp - base)');
+else, ylabel(ax, 'Non-target \DeltaF/F - blank'); end
 if onlyAct, title(ax, 'Off-target response vs distance (activated targets)', 'FontWeight', 'normal');
 else, title(ax, 'Off-target response vs distance', 'FontWeight', 'normal'); end
 panelLetter(ax, 'e');
@@ -1703,7 +1852,7 @@ drawRoiOutlines(ax, D.roi, size(D.xy, 1));
 plot(ax, D.xy(D.ex, 1), D.xy(D.ex, 2), 'p', 'MarkerSize', 11, 'MarkerFaceColor', [1 0.85 0], 'MarkerEdgeColor', 'k');
 hold(ax, 'off');
 mapAxes(ax, D.fov, o);
-cb = colorbar(ax);  cb.Label.String = sprintf('z: SLM + %s vs %s alone', st{D.kex}, st{D.kex});
+cb = addCb(ax);  cb.Label.String = sprintf('z: SLM + %s vs %s alone', st{D.kex}, st{D.kex});
 title(ax, sprintf('Change from adding SLM (target %d)', D.ex), 'FontWeight', 'normal');
 panelLetter(ax, 'd');
 
@@ -1753,7 +1902,7 @@ hold(ax, 'off');
 cm = interp1([0 0.5 1], [c2; 1 1 1; c1], linspace(0, 1, 256));
 colormap(ax, cm);  ax.CLim = [-1 1];
 mapAxes(ax, D.fov, o);
-cb = colorbar(ax);  cb.Label.String = 'DMD preference (+1 roi 1, -1 roi 2)';
+cb = addCb(ax);  cb.Label.String = 'DMD preference (+1 roi 1, -1 roi 2)';
 title(ax, sprintf('Cell preference; targets = diamonds (n=%d)', numel(D.targets)), 'FontWeight', 'normal');
 panelLetter(ax, 'a');
 
@@ -1903,7 +2052,11 @@ x = v(k);
 end
 
 function v = pick(S, metric)
-if strcmp(metric, 'z'), v = S.z; else, v = S.d; end
+switch metric
+    case 'z', v = S.z;
+    case 'm', v = S.m;          % mean trial response - pre-onset baseline (dF/F), no control subtracted
+    otherwise, v = S.d;
+end
 end
 
 function v = nanToMin(v)
@@ -1961,6 +2114,81 @@ end
 
 function x = prefIndex(a, b)
 x = (abs(a) - abs(b)) ./ (abs(a) + abs(b));
+end
+
+function distPanel(ax, D, sg)
+% Each cell's response to DMD roi k against its distance from the centre of roi k
+if ~isfield(D, 'dist') || all(isnan(D.dist(:)))
+    text(ax, 0.5, 0.5, 'No DMD roi masks registered', 'Units', 'normalized', ...
+        'HorizontalAlignment', 'center');
+    axis(ax, 'off');
+    return
+end
+hold(ax, 'on');
+h = gobjects(0);  lab = {};
+dmax = max(D.dist(:), [], 'omitnan');
+bw = max(10, 10 * round(dmax / 10 / 10));            % about 10 bins
+edges = 0:bw:(dmax + bw);
+for k = 1:2
+    d = D.dist(:, k);  v = D.v{k}(:);
+    ok = isfinite(d) & isfinite(v) & ~D.bad(:);
+    if ~any(ok), continue; end
+    c = roiColor(k);
+    ns = ok & ~sg{k}(:);  ys = ok & sg{k}(:);
+    scatter(ax, d(ns), v(ns), 4, c, 'filled', 'MarkerFaceAlpha', 0.15, 'MarkerEdgeColor', 'none');
+    scatter(ax, d(ys), v(ys), 8, c, 'filled', 'MarkerFaceAlpha', 0.8, 'MarkerEdgeColor', 'none');
+    [~, bn] = histc(d(ok), edges); %#ok<HISTC>
+    nb = numel(edges) - 1;
+    [m, se] = binStats(v(ok), bn, nb);
+    xc = edges(1:nb) + bw / 2;
+    f = isfinite(m(:)');
+    h(end+1) = errorbar(ax, xc(f), m(f), se(f), '-', 'Color', c, 'LineWidth', 1.2, 'CapSize', 0); %#ok<AGROW>
+    lab{end+1} = sprintf('roi %d, \\rho = %.2f%s', k, D.distRho(k), pStars(D.distP(k))); %#ok<AGROW>
+    if isfinite(D.roiRad(k)), xline(ax, D.roiRad(k), '--', 'Color', c, 'LineWidth', 0.75); end
+end
+yline(ax, 0, 'k-');
+hold(ax, 'off');
+ax.XLim = [0 edges(end)];
+xlabel(ax, 'Distance from roi centre (px)');
+if strcmp(D.metric, 'z'), ylabel(ax, ['z vs ' lower(D.ctrlName)]);
+else, ylabel(ax, ['\DeltaF/F - ' lower(D.ctrlName)]); end
+if ~isempty(h), legend(ax, h, lab, 'Box', 'off', 'Location', 'northeast'); end
+title(ax, 'Response vs distance (dashed: roi radius)', 'FontWeight', 'normal');
+end
+
+function s = pStars(p)
+if ~isfinite(p), s = ''; elseif p < 0.001, s = '***'; elseif p < 0.01, s = '**';
+elseif p < 0.05, s = '*'; else, s = ' (n.s.)'; end
+end
+
+function [ctr, rad] = roiCenters(roi)
+% Centroid and equivalent radius of each DMD roi (1, 2) in 2x imaging pixels, from the full
+% 1x-FOV masks, so a roi partly outside the 2x field still gets its true centre.
+ctr = nan(2, 2);  rad = nan(1, 2);
+if isempty(roi), return; end
+for k = 1:2
+    m = any(roi.M1x(:, :, roi.roiIdx == k), 3);
+    if ~any(m(:)), continue; end
+    [r, c] = find(m);
+    z = roi.zoom;
+    % 2x column j shows 1x column ceil(j / z) + xoff, so 1x column c is centred on 2x (c - xoff - 0.5) * z + 0.5
+    ctr(k, :) = [(mean(c) - roi.offset(1) - 0.5) * z + 0.5, (mean(r) - roi.offset(2) - 0.5) * z + 0.5];
+    rad(k) = sqrt(numel(r) / pi) * z;
+end
+end
+
+function r = rankAvg(x)
+% ranks with ties averaged (for Spearman correlation without the Statistics Toolbox)
+x = x(:);
+[xs, o] = sort(x);
+r = zeros(size(x));
+i = 1;  n = numel(x);
+while i <= n
+    j = i;
+    while j < n && xs(j + 1) == xs(i), j = j + 1; end
+    r(o(i:j)) = (i + j) / 2;
+    i = j + 1;
+end
 end
 
 function [r, p] = corrP(x, y)

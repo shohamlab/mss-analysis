@@ -141,9 +141,9 @@ MSS_Figures('C:\path\to\DT3468\260514')
 | Tab | Question | Panels |
 | :--- | :--- | :--- |
 | Whisker | Did whisker puffs activate cells, and which? | response map (significant cells coloured), example cell puff vs no puff, its single trials, all cells sorted |
-| DMD | Did DMD stimulation activate cells, and which? | maps for roi 1 and roi 2 (ROI outlines if registered), example traces, % excited vs AOM power |
+| DMD | Did DMD stimulation activate cells, and which? | maps for roi 1 and roi 2 (ROI outlines if registered), example traces, % excited vs AOM power (or per block), response vs distance from each roi's centre (Spearman rho; centre and radius from the roi mask) |
 | Whisker vs DMD | How do whisker- and DMD-activated cells differ? | map of whisker-only / DMD-only / both, overlap counts with hypergeometric test, best whisker vs best DMD response, whisker preference (A vs B) vs DMD preference (roi 1 vs roi 2), and one example cell's traces for puff A vs puff B and DMD roi 1 vs roi 2 (auto-picked to show clear high vs low in both) |
-| SLM | Did holographic stimulation activate the targets? | stimulation matrix (each targeted cell once, as stimulated cell x responding cell, on-target on the diagonal; cells targeted in several blocks are pooled; optionally activated targets only), sorted on-target responses, target map, example target, off-target response and activation vs distance |
+| SLM | Did holographic stimulation activate the targets? | stimulation matrix (values: dF/F response - pre-onset baseline by default, or z / dF/F minus SLM blank; significance always vs SLM blank; each targeted cell once, as stimulated cell x responding cell, on-target on the diagonal; cells targeted in several blocks are pooled; optionally activated targets only), sorted on-target responses, target map, example target, off-target response and activation vs distance |
 
 | SLM + DMD | Is SLM + DMD different from DMD alone? (DMDcellseries) | example target (baseline, SLM alone, DMD alone, SLM + DMD), target additivity (observed vs SLM alone + DMD alone), on-target SLM effect per DMD state, map of what adding SLM changes, off-target SLM effect vs distance per DMD state, % cells changed by adding SLM vs a trial-shuffle null |
 | DMD tuning | How does a target's DMD-pattern preference relate to the cells it affects? | DMD preference map with targets, significant responders by target x responder preference, influence on same- vs opposite-preference cells vs distance, per-target same-minus-opposite (distance-corrected, targets as the unit) |
@@ -157,6 +157,10 @@ entry pools all of them. These blocks have no trials without both SLM and DMD, s
 per block type, e.g. `DMDcellseries 1 2 % DMD laser issues`), editable in the app's left
 panel. If the file doesn't exist, blocks the experiment log flags for dropped packets are
 suggested.
+
+To set a colorbar's range by hand, pick its panel under **Colorbar limits (current tab)**, enter min
+and max and press **Apply**. **Auto** goes back to automatic limits. Fixed limits are kept per tab
+and panel letter for redraws and exports, and the dropdown marks them "(fixed)".
 
 Press **Update** in a tab to compute and preview it, then **Export current figure**:
 it writes a vector PDF, a 600-dpi PNG and a `.fig` at the chosen size (cm) and font, plus
