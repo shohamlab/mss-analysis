@@ -158,6 +158,11 @@ per block type, e.g. `DMDcellseries 1 2 % DMD laser issues`), editable in the ap
 panel. If the file doesn't exist, blocks the experiment log flags for dropped packets are
 suggested.
 
+**Map metric** (Whisker, DMD and SLM tabs): z vs the control trials, dF/F minus the control mean, or
+dF/F (response - baseline), the mean over stimulus trials of (response window - pre-onset baseline) / F0
+with nothing subtracted. The metric only changes the values shown; significance is always tested
+against the control trials.
+
 To set a colorbar's range by hand, pick its panel under **Colorbar limits (current tab)**, enter min
 and max and press **Apply**. **Auto** goes back to automatic limits. Fixed limits are kept per tab
 and panel letter for redraws and exports, and the dropdown marks them "(fixed)".

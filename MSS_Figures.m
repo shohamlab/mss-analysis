@@ -132,7 +132,10 @@ efWCell = uieditfield(gWc, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFract
 efWCell.Layout.Column = 4;
 efWExcl = uieditfield(gWc, 'text', 'Value', '');                       efWExcl.Layout.Column = 6;
 efWExcl.Tooltip = 'Trial numbers to leave out of this block, e.g. "25:30" (whisker stuck).';
-ddWMetric = uidropdown(gWc, 'Items', {'z vs no puff', 'dF/F minus no puff'}, 'ItemsData', {'z', 'd'});
+ddWMetric = uidropdown(gWc, 'Items', {'z vs no puff', 'dF/F minus no puff', 'dF/F (response - baseline)'}, ...
+    'ItemsData', {'z', 'd', 'm'});
+ddWMetric.Tooltip = ['dF/F (response - baseline): mean over puff trials of (response window - pre-onset ' ...
+    'baseline) / F0, no control subtracted. Significance is always puff vs no puff.'];
 ddWMetric.Layout.Column = 8;
 b = uibutton(gWc, 'Text', 'Update', 'FontWeight', 'bold', 'ButtonPushedFcn', @(~,~) updateWhisker());
 b.Layout.Column = 10;
@@ -146,7 +149,10 @@ ddDBlock = uidropdown(gDc, 'Items', {'-'});                          ddDBlock.La
 gDex = uigridlayout(gDc, [1 2]);  gDex.Padding = [0 0 0 0];  gDex.Layout.Column = 4;
 efDCell1 = uieditfield(gDex, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
 efDCell2 = uieditfield(gDex, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
-ddDMetric = uidropdown(gDc, 'Items', {'z vs no DMD', 'dF/F minus no DMD'}, 'ItemsData', {'z', 'd'});
+ddDMetric = uidropdown(gDc, 'Items', {'z vs no DMD', 'dF/F minus no DMD', 'dF/F (response - baseline)'}, ...
+    'ItemsData', {'z', 'd', 'm'});
+ddDMetric.Tooltip = ['dF/F (response - baseline): mean over DMD trials of (response window - pre-onset ' ...
+    'baseline) / F0, no control subtracted. Significance is always vs the control trials.'];
 ddDMetric.Layout.Column = 6;
 b = uibutton(gDc, 'Text', 'Update', 'FontWeight', 'bold', 'ButtonPushedFcn', @(~,~) updateDMD());
 b.Layout.Column = 8;
@@ -620,7 +626,8 @@ openFolder(dataDir);
                 sprintf('Cells analysed: %d (excluded negative F: %d)', sum(isfinite(S.p)), sum(R.bad)), ...
                 sprintf('Excited: %d, inhibited: %d (%s)', sum(S.sig & S.eff > 0), sum(S.sig & S.eff < 0), testName(R.P)), ...
                 sprintf('Trials: puff %d, no puff %d', R.N(cc), R.N(ctrl)), ...
-                sprintf('Example cell: %d (p = %.3g)', D.ex, S.p(D.ex))});
+                sprintf('Example cell: %d (p = %.3g)', D.ex, S.p(D.ex)), ...
+                ['Map values: ' metricText(D.metric, 'no-puff')]});
             D.table = cellTable(S, xy, D.bad);
             figData.whisker = D;
             drawWhisker(pnlW, D, styleOpts('whisker'));  refreshCb();
@@ -712,6 +719,7 @@ openFolder(dataDir);
                 sum(D.S{2}.sig & D.S{2}.eff > 0), sum(D.S{2}.sig & D.S{2}.eff < 0), testName(D.P)), ...
                 sprintf('Trials: roi 1 %d, roi 2 %d, no DMD %d', D.nStim(1), D.nStim(2), D.nCtrl), ...
                 sprintf('Example cells: roi 1 %d, roi 2 %d', D.ex(1), D.ex(2)), doseTxt, roiMsg, ...
+                ['Map and distance values: ' metricText(D.metric, lower(D.ctrlName))], ...
                 sprintf(['Response vs distance from DMD roi centre (centroid of the roi mask in the 1x FOV, ' ...
                 'mapped to 2x pixels; roi 1 at (%.0f, %.0f), equivalent radius %.0f px; roi 2 at (%.0f, %.0f), ' ...
                 'radius %.0f px). Spearman rho (all analysed cells): roi 1 %.3f (p = %.3g), roi 2 %.3f (p = %.3g). ' ...
@@ -1520,8 +1528,7 @@ text(ax, D.xy(D.ex, 1) + 12, D.xy(D.ex, 2), sprintf('%d', D.ex));
 hold(ax, 'off');
 mapAxes(ax, D.fov, o);
 cb = addCb(ax, 'southoutside');
-if strcmp(D.metric, 'z'), cb.Label.String = 'Response (z vs no puff)';
-else, cb.Label.String = '\DeltaF/F (puff - no puff)'; end
+cb.Label.String = metricLabel(D.metric, 'no puff');
 title(ax, sprintf('Responsive cells (%d excited, %d inhibited)', sum(sig & D.S.eff > 0), ...
     sum(sig & D.S.eff < 0)), 'FontWeight', 'normal');
 panelLetter(ax, 'a');
@@ -1574,7 +1581,7 @@ for k = 1:2
     hold(ax, 'off');
     mapAxes(ax, D.fov, o);
     cb = addCb(ax);
-    if strcmp(D.metric, 'z'), cb.Label.String = ['z vs ' lower(D.ctrlName)]; else, cb.Label.String = ['\DeltaF/F - ' lower(D.ctrlName)]; end
+    cb.Label.String = metricLabel(D.metric, lower(D.ctrlName));
     title(ax, sprintf('DMD roi %d: %d excited, %d inhibited', k, sum(sg{k} & D.S{k}.eff > 0), ...
         sum(sg{k} & D.S{k}.eff < 0)), 'FontWeight', 'normal');
     panelLetter(ax, char('a' + k - 1));
@@ -2162,10 +2169,26 @@ yline(ax, 0, 'k-');
 hold(ax, 'off');
 ax.XLim = [0 edges(end)];
 xlabel(ax, 'Distance from roi centre (px)');
-if strcmp(D.metric, 'z'), ylabel(ax, ['z vs ' lower(D.ctrlName)]);
-else, ylabel(ax, ['\DeltaF/F - ' lower(D.ctrlName)]); end
+ylabel(ax, metricLabel(D.metric, lower(D.ctrlName)));
 if ~isempty(h), legend(ax, h, lab, 'Box', 'off', 'Location', 'northeast'); end
 title(ax, 'Response vs distance (dashed: roi radius)', 'FontWeight', 'normal');
+end
+
+function s = metricLabel(metric, ctrl)
+switch metric
+    case 'z', s = ['z vs ' ctrl];
+    case 'm', s = '\DeltaF/F (response - baseline)';
+    otherwise, s = ['\DeltaF/F - ' ctrl];
+end
+end
+
+function s = metricText(metric, ctrl)
+switch metric
+    case 'z', s = sprintf('z = (mean response - %s mean) / %s SD.', ctrl, ctrl);
+    case 'm', s = ['mean over stimulus trials of dF/F = (response window - pre-onset baseline) / F0, ' ...
+            'no control subtracted. Significance is still tested against the control trials.'];
+    otherwise, s = sprintf('dF/F mean response minus %s mean.', ctrl);
+end
 end
 
 function s = pStars(p)
