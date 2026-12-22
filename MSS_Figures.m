@@ -190,8 +190,10 @@ gSl.Layout.Row = 2;  gSl.Layout.Column = 1;
 uilabel(gSl, 'Text', 'Cellseries blocks:', 'FontWeight', 'bold');
 lbSBlocks = uilistbox(gSl, 'Items', {}, 'Multiselect', 'on');
 lbSBlocks.Tooltip = 'Blocks used (Ctrl/Shift-click). Blocks the log flags for dropped packets start unselected.';
-cbSType = uicheckbox(gSl, 'Text', 'DMDcellseries (no-DMD trials)', 'Value', false, ...
-    'ValueChangedFcn', @(~,~) populateSLMBlocks());
+ddSType = uidropdown(gSl, 'Items', {'cellseries', 'DMDcellseries (no-DMD trials)', 'Both (pooled)'}, ...
+    'ItemsData', {'cellseries', 'DMDcellseries', 'both'}, 'ValueChangedFcn', @(~,~) populateSLMBlocks());
+ddSType.Tooltip = ['Both: one matrix from cellseries and DMDcellseries (no-DMD trials) together. A cell ' ...
+    'targeted in both kinds of block is one row, its trials pooled against the blank trials of those blocks.'];
 pnlS = uipanel(gS, 'BackgroundColor', 'w', 'BorderType', 'none');
 pnlS.Layout.Row = 2;  pnlS.Layout.Column = 2;
 
@@ -353,8 +355,11 @@ openFolder(dataDir);
     end
 
     function populateSLMBlocks()
-        if cbSType.Value, typ = 'DMDcellseries'; else, typ = 'cellseries'; end
-        idx = find(strcmp({blocks.type}, typ));
+        if strcmp(ddSType.Value, 'both')
+            idx = find(ismember({blocks.type}, {'cellseries', 'DMDcellseries'}));
+        else
+            idx = find(strcmp({blocks.type}, ddSType.Value));
+        end
         lbSBlocks.Items = {blocks(idx).name};
         lbSBlocks.ItemsData = idx;
         lbSBlocks.Value = idx(~arrayfun(@isExcluded, idx));
@@ -824,7 +829,14 @@ openFolder(dataDir);
         cleanupObj = onCleanup(@() safeDelete(dlg));
         try
             P = readParams();
-            if cbSType.Value, typ = 'DMDcellseries'; else, typ = 'cellseries'; end
+            typ = ddSType.Value;
+            if strcmp(typ, 'both')        % row labels: C = cellseries, D = DMDcellseries
+                shortBlk = @(b) regexprep(regexprep(b, '^DMDcellseries ', 'D'), '^cellseries ', 'C');
+                typText = 'cellseries + DMDcellseries (no-DMD trials), pooled';
+            else
+                shortBlk = @(b) strrep(b, [typ ' '], '');
+                typText = typ;
+            end
             % one record per stimulation (block x spot), with its per-trial responses
             st = struct('bi', {}, 'block', {}, 'spot', {}, 'target', {}, 'flag', {}, ...
                 'resp', {}, 'ctrlResp', {}, 'trials', {}, 'ctrlTrials', {}, 'bad', {});
@@ -835,7 +847,7 @@ openFolder(dataDir);
                 dlg.Value = (ii - 1) / numel(sel);
                 dlg.Message = sprintf('Processing %s (%d of %d)', blocks(bi).name, ii, numel(sel));
                 Bk = getBlock(bi);
-                C = buildConditions(Bk, 'SLM + DMD', typ);
+                C = buildConditions(Bk, 'SLM + DMD', blocks(bi).type);
                 R = computeResponses(Bk, C, P);
                 Pused = R.P;
                 ctrl = autoControl(C);
@@ -876,7 +888,7 @@ openFolder(dataDir);
                 D.nStim(i) = numel(m);
                 D.onFlag(i) = any([st(m).flag] ~= 0);
                 D.nTrials(i, :) = [size(stimR, 2), size(ctrlR, 2)];
-                bl = unique(cellfun(@(b) strrep(b, [typ ' '], ''), {st(m).block}, 'UniformOutput', false), 'stable');
+                bl = unique(cellfun(shortBlk, {st(m).block}, 'UniformOutput', false), 'stable');
                 D.blockList{i} = strjoin(bl, ',');
                 D.rowLabel{i} = sprintf('%d (%s)', D.targets(i), D.blockList{i});
             end
@@ -912,7 +924,7 @@ openFolder(dataDir);
             done = [];
             for j = m
                 Bk = getBlock(st(j).bi);
-                C = buildConditions(Bk, 'SLM + DMD', typ);
+                C = buildConditions(Bk, 'SLM + DMD', blocks(st(j).bi).type);
                 R = computeResponses(Bk, C, P);
                 D.Xstim = [D.Xstim; cellTrialsLocal(Bk, R, D.ex, st(j).trials)];
                 if ~ismember(st(j).bi, done)
@@ -923,7 +935,7 @@ openFolder(dataDir);
             D.t = R.t;  D.pulse = [0 0];  D.win = [R.P.skip, R.P.skip + R.nR] / R.P.fs;
 
             nAct = sum(D.onAct);
-            D.methods = methodsText(Pused, {sprintf('%s blocks: %s', typ, strjoin(unique({st.block}, 'stable'), ', ')), ...
+            D.methods = methodsText(Pused, {sprintf('%s blocks: %s', typText, strjoin(unique({st.block}, 'stable'), ', ')), ...
                 'Only SLM-target conditions without DMD light; control = SLM blank.', ...
                 ['Values shown: ' ternary(strcmp(D.metric, 'm'), ['mean over target trials of dF/F = ' ...
                 '(response window - pre-onset baseline) / F0, no blank subtracted'], ternary(strcmp(D.metric, 'z'), ...
