@@ -177,7 +177,7 @@ pnlC = uipanel(gC, 'BackgroundColor', 'w', 'BorderType', 'none');
 % ---- SLM tab
 tabS = uitab(tabs, 'Title', 'SLM');
 gS = uigridlayout(tabS, [2 2]);  gS.RowHeight = {30, '1x'};  gS.ColumnWidth = {170, '1x'};
-gSc = ctlRow(gS, {'Example target (0 = auto)', 60, 'Matrix / map metric', 170, '', 90, '', '1x'});
+gSc = ctlRow(gS, {'Example target (0 = auto)', 60, 'Matrix / map metric', 170, '', 90, 'Matrix order', 210, '', '1x'});
 gSc.Layout.Column = [1 2];
 efSCell = uieditfield(gSc, 'numeric', 'Value', 0, 'Limits', [0 Inf], 'RoundFractionalValues', 'on');
 efSCell.Layout.Column = 2;
@@ -188,9 +188,15 @@ ddSMetric.Tooltip = ['Value shown in the matrix and plots. dF/F (response - base
 ddSMetric.Layout.Column = 4;
 b = uibutton(gSc, 'Text', 'Update', 'FontWeight', 'bold', 'ButtonPushedFcn', @(~,~) updateSLM());
 b.Layout.Column = 6;
+ddSOrder = uidropdown(gSc, 'Items', {'Recording order', 'On-target response (strongest first)', ...
+    'Nearest DMD roi, then response'}, 'ItemsData', {'order', 'resp', 'roi'}, ...
+    'ValueChangedFcn', @(~,~) redrawSLM());
+ddSOrder.Tooltip = ['Order of the targets (rows and columns together) in the matrix. Nearest roi: ' ...
+    'distance to the roi mask (0 inside); targets near no registered roi go last.'];
+ddSOrder.Layout.Column = 8;
 cbSAct = uicheckbox(gSc, 'Text', 'Only activated targets (drop rows and columns of the rest)', ...
     'Value', false, 'ValueChangedFcn', @(~,~) redrawSLM());
-cbSAct.Layout.Column = 8;
+cbSAct.Layout.Column = 10;
 gSl = uigridlayout(gS, [3 1]);  gSl.RowHeight = {20, '1x', 22};  gSl.Padding = [0 0 0 0];
 gSl.Layout.Row = 2;  gSl.Layout.Column = 1;
 uilabel(gSl, 'Text', 'Cellseries blocks:', 'FontWeight', 'bold');
@@ -325,6 +331,23 @@ openFolder(dataDir);
             dd.Items = srcItems;  dd.ItemsData = srcData;  dd.Value = srcData(1);
         end
         if ~any(srcData > 0) && any(srcData == -1), ddTNSrc.Value = -1; end   % tuning: most trials
+        % tuning can also come from two whisker puff blocks (data = 100000 + 1000 * a + b)
+        wItems = cell(1, 0);  wData = zeros(1, 0);  wDiff = false(1, 0);
+        for i = 1:numel(pf)
+            for j = i + 1:numel(pf)
+                wItems{end+1} = sprintf('Whisker: %s (%s) vs %s (%s)', names{pf(i)}, lab{i}, names{pf(j)}, lab{j}); %#ok<AGROW>
+                wData(end+1) = 100000 + 1000 * pf(i) + pf(j); %#ok<AGROW>
+                wDiff(end+1) = ~strcmp(lab{i}, lab{j}); %#ok<AGROW>
+            end
+        end
+        [~, ow] = sort(~wDiff);                  % pairs of different whiskers first
+        if ~isempty(wData)
+            v0 = ddTNSrc.Value;
+            if isequal(srcData, 0), tItems = cell(1, 0); tData = zeros(1, 0); v0 = wData(ow(1));
+            else, tItems = srcItems; tData = srcData; end
+            ddTNSrc.Items = [tItems, wItems(ow)];  ddTNSrc.ItemsData = [tData, wData(ow)];
+            ddTNSrc.Value = v0;
+        end
         populateSLMBlocks();
     end
 
@@ -521,6 +544,7 @@ openFolder(dataDir);
         end
         o.scale = efScale.Value;  o.scaleLbl = efScaleLbl.Value;
         o.slmOnlyAct = cbSAct.Value;
+        o.slmOrder = ddSOrder.Value;
         o.exc = EXC;  o.inh = INH;  o.gry = GRY;
     end
 
@@ -927,6 +951,11 @@ openFolder(dataDir);
                 [~, ie] = max(sc);
             end
             D.ex = D.targets(ie);  D.exLabel = sprintf('blocks %s', D.blockList{ie});
+            % (e) every cell's response to stimulation of the example target
+            Se = Ss{ie};
+            D.exMapV = pick(Se, D.metric);  D.exMapSig = Se.sig(:);  D.exMapEff = Se.eff(:);
+            rspC = find(Se.sig(:));  rspC(rspC == D.ex) = [];
+            D.exNResp = numel(rspC);  D.exNExc = sum(Se.eff(rspC) > 0);
             D.Xstim = [];  D.Xctrl = [];
             m = find([st.target] == D.ex);
             done = [];
@@ -956,10 +985,19 @@ openFolder(dataDir);
                 sprintf('Activated targets: %d of %d (%.0f%%); targets with a flagged spot: %d', ...
                 nAct, nT, 100 * nAct / nT, sum(D.onFlag)), ...
                 sprintf('Example target: cell %d (%s), p = %.3g', D.ex, D.exLabel, D.onP(ie)), ...
+                sprintf(['(e) Response of every cell in the field to stimulation of the example target ' ...
+                '(same values as the matrix); significant responders (%d, %d excited) larger with a dark edge; ' ...
+                'target = star. Colour scale set by the non-target cells.'], D.exNResp, D.exNExc), ...
                 'Off-target: all other cells, one value per cell per target, 20-px distance bins.'});
             D.table = table(D.targets', D.nStim', D.blockList', D.onFlag', D.nTrials(:, 1), D.nTrials(:, 2), ...
                 D.onV', D.onP', D.onAct', 'VariableNames', {'TargetCell', 'nStimulations', 'Blocks', ...
                 'Flagged', 'nTargetTrials', 'nBlankTrials', 'OnTargetResponse', 'p', 'Activated'});
+            % nearest DMD roi of each target (distance to the roi mask, 0 inside), for sorting the matrix
+            D.roiDist = roiMaskDist(roi, xy, D.targets);
+            [dmn, D.nearRoi] = min(D.roiDist, [], 2);
+            D.nearRoi(~isfinite(dmn)) = 0;
+            D.table.NearestDMDroi = D.nearRoi(:);
+            D.table.DistRoi1_px = D.roiDist(:, 1);  D.table.DistRoi2_px = D.roiDist(:, 2);
             D.title = sprintf('Holographic (SLM) stimulation: %d targeted cells', nT);
             figData.slm = D;
             safeDelete(dlg);
@@ -1151,8 +1189,22 @@ openFolder(dataDir);
             P = readParams();
             rad = efTNRad.Value;
             Dt = struct();
-            [S1, Dt] = dmdSourceStats(src, 1, P, Dt);
-            [S2, Dt] = dmdSourceStats(src, 2, P, Dt);
+            isW = src >= 100000;                       % whisker tuning: puff block A vs puff block B
+            if isW
+                wa = floor((src - 100000) / 1000);  wb = mod(src - 100000, 1000);
+                dlg.Message = 'Whisker tuning ...';
+                [S1, R1, ~, ~, cc1] = condStats(wa, 'Puff', P);
+                [S2, R2, ~, ~, cc2] = condStats(wb, 'Puff', P);
+                Dt.bad = R1.bad(:) | R2.bad(:);
+                T1w = R1.resp(:, R1.condTrials{cc1});  T2w = R2.resp(:, R2.condTrials{cc2});
+                clear R1 R2
+                pn = whiskerLabels([wa wb]);
+                if strcmp(pn{1}, pn{2}), pn = {blocks(wa).name, blocks(wb).name}; end
+            else
+                [S1, Dt] = dmdSourceStats(src, 1, P, Dt);
+                [S2, Dt] = dmdSourceStats(src, 2, P, Dt);
+                pn = {'roi 1', 'roi 2'};
+            end
             idx = prefIndex(S1.d, S2.d);
             L = zeros(numel(idx), 1);
             okS = true(numel(idx), 1);
@@ -1164,7 +1216,7 @@ openFolder(dataDir);
             bis = goodBlocks('cellseries');
             if cbTNDC.Value, bis = [bis, goodBlocks('DMDcellseries')]; end
             st = struct('bi', {}, 'target', {}, 'trials', {}, 'ctrlTrials', {});
-            Rs = cell(1, numel(blocks));
+            Rs = cell(1, numel(blocks));  Cs = cell(1, numel(blocks));
             for ii = 1:numel(bis)
                 if dlg.CancelRequested, return; end
                 bi = bis(ii);
@@ -1174,6 +1226,7 @@ openFolder(dataDir);
                 C = buildConditions(Bk, 'SLM + DMD', blocks(bi).type);
                 R = computeResponses(Bk, C, P);
                 Rs{bi} = rmfield(R, 'avgTr');
+                Cs{bi} = C;
                 ctrl = autoControl(C);
                 if ctrl == 0, continue; end
                 for cc = 1:numel(C.labels)
@@ -1251,6 +1304,66 @@ openFolder(dataDir);
             end
             D.deltaTest = slopeTest(D.delta);
             D.deltaTestG = {slopeTest(D.delta(D.tL == 1)), slopeTest(D.delta(D.tL == 2))};
+
+            % (e) tuned cells: responsive to roi 1 or 2, and roi 1 vs roi 2 responses differ (Welch)
+            dlg.Message = 'Tuning subnetworks ...';
+            P2 = P;  P2.test = 'welch';
+            if isW
+                S12 = pooledStats(T1w, T2w, Dt.bad, P2);
+            else
+                S12 = pooledStats(dmdTrials(Dt, 1, src), dmdTrials(Dt, 2, src), Dt.bad, P2);
+            end
+            tuned = (S1.sig(:) | S2.sig(:)) & S12.sig(:) & ~Dt.bad(:);
+            pT = zeros(nC, 1);
+            pT(tuned & S12.d(:) > 0) = 1;  pT(tuned & S12.d(:) < 0) = 2;
+            D.pT = pT;  D.nearPx = 30;
+            if isW                                  % roi zones only mean something for DMD tuning
+                D.zone = zeros(nC, 1);  D.mis = zeros(0, 1);
+            else
+                D.zone = roiZones(roi, xy, nC, D.nearPx);
+                D.mis = find(D.zone > 0 & pT > 0 & pT ~= D.zone);
+            end
+            D.isW = isW;  D.pn = pn;  D.kind = ternary(isW, 'Whisker', 'DMD');
+            % (f) noise correlations on trials without DMD light: residuals after removing each
+            % condition's mean, Pearson r between cells, minus the mean r at that pair distance
+            res = [];
+            for bi = bis
+                if isempty(Cs{bi}), continue; end
+                for cc = 1:numel(Cs{bi}.labels)
+                    if contains(Cs{bi}.labels{cc}, 'DMD roi'), continue; end
+                    tr = Rs{bi}.condTrials{cc};
+                    if numel(tr) < 3, continue; end
+                    X = Rs{bi}.resp(:, tr);
+                    res = [res, X - mean(X, 2, 'omitnan')]; %#ok<AGROW>
+                end
+            end
+            D.rTo = nan(nC, 2);  D.ncTrials = size(res, 2);
+            if D.ncTrials > 2
+                okNC = ~Dt.bad(:) & all(isfinite(res), 2) & std(res, 0, 2) > 0;
+                X = res(okNC, :);
+                X = (X - mean(X, 2)) ./ std(X, 1, 2);
+                NC = nan(nC);
+                NC(okNC, okNC) = (X * X') / size(X, 2);
+                NC(logical(eye(nC))) = NaN;
+                Dd = hypot(xy(:, 1) - xy(:, 1)', xy(:, 2) - xy(:, 2)');
+                bnD = floor(Dd / 20) + 1;
+                ut = triu(true(nC), 1) & isfinite(NC);
+                expR = accumarray(bnD(ut), NC(ut), [max(bnD(:)) 1], @mean, NaN);
+                NCr = NC - reshape(expR(bnD), nC, nC);
+                for k = 1:2
+                    gk = find(pT == k & okNC);
+                    D.rTo(:, k) = mean(NCr(:, gk), 2, 'omitnan');
+                end
+                D.rTo(~okNC, :) = NaN;
+            end
+            D.ncTest = {slopeTest(D.rTo(pT == 1, 1) - D.rTo(pT == 1, 2)), ...
+                slopeTest(D.rTo(pT == 2, 2) - D.rTo(pT == 2, 1))};
+            misTxt = 'none';
+            if ~isempty(D.mis)
+                misTxt = strjoin(arrayfun(@(c) sprintf('cell %d (%s roi %d, tuned to roi %d; r with roi-1 cells %+.3f, roi-2 cells %+.3f)', ...
+                    c, ternary(roi.cellRoi(c) > 0, 'in', 'near'), D.zone(c), pT(c), D.rTo(c, 1), D.rTo(c, 2)), ...
+                    D.mis(:)', 'UniformOutput', false), '; ');
+            end
             nn = cellfun(@numel, D.grp);
             D.methods = methodsText(Pu, {['Tuning from: ' ddTNSrc.Items{ddTNSrc.ItemsData == src}], ...
                 sprintf(['DMD preference index = (|dF roi 1| - |dF roi 2|) / (|dF roi 1| + |dF roi 2|), dF = dF/F minus no DMD; ' ...
@@ -1265,10 +1378,30 @@ openFolder(dataDir);
                 sprintf('(b) significant responders, dF/F: n = %d / %d / %d / %d; Welch p (roi-1 targets: roi-1 vs roi-2 responders) = %.3g, (roi-2 targets) = %.3g', nn, D.pGrp), ...
                 sprintf(['(d) per target: same-minus-opposite preference influence after removing the distance trend ' ...
                 '(20-px bins): %+.3f +/- %.3f, n = %d targets, t p = %.3g, sign p = %.3g'], D.deltaTest.mean, ...
-                D.deltaTest.sem, D.deltaTest.n, D.deltaTest.pT, D.deltaTest.pSign)});
+                D.deltaTest.sem, D.deltaTest.n, D.deltaTest.pT, D.deltaTest.pSign), ...
+                sprintf(['(e) Tuned cells: significant to roi 1 or roi 2 and roi 1 vs roi 2 responses differ ' ...
+                '(Welch%s): prefer roi 1 %d, roi 2 %d. Zone = inside a roi mask (within 2 px) or within %d px ' ...
+                'of only one roi. Circled, tuned to the other roi: %s'], ternary(P.fdr, ', FDR', ''), ...
+                sum(pT == 1), sum(pT == 2), D.nearPx, misTxt), ...
+                sprintf(['(f) Noise correlations: single-trial responses of all target-block conditions without ' ...
+                'DMD light (%d trials), each condition''s mean removed; Pearson r between cells minus the mean r ' ...
+                'of all pairs at that distance (20-px bins); each cell''s mean with roi-1-tuned and roi-2-tuned cells. ' ...
+                'Own minus other pattern: roi-1 cells %+.4f +/- %.4f (n = %d, t p = %.3g), roi-2 cells %+.4f +/- %.4f ' ...
+                '(n = %d, t p = %.3g). Weakly responsive cells tend to have lower correlations overall.'], ...
+                D.ncTrials, D.ncTest{1}.mean, D.ncTest{1}.sem, D.ncTest{1}.n, D.ncTest{1}.pT, ...
+                D.ncTest{2}.mean, D.ncTest{2}.sem, D.ncTest{2}.n, D.ncTest{2}.pT)});
+            if isW                                  % same text, whisker names instead of roi 1 / roi 2
+                D.methods = strrep(strrep(D.methods, 'DMD preference', 'Whisker preference'), 'minus no DMD', 'minus no puff');
+                D.methods = strrep(strrep(D.methods, 'roi-1', pn{1}), 'roi-2', pn{2});
+                D.methods = strrep(strrep(D.methods, 'roi 1', pn{1}), 'roi 2', pn{2});
+                D.methods = strrep(D.methods, ['Zone = inside a roi mask (within 2 px) or within ' ...
+                    sprintf('%d', D.nearPx) ' px of only one roi. Circled, tuned to the other roi: none'], ...
+                    '(roi zones not used for whisker tuning)');
+            end
             D.table = table(D.targets(:), D.tL(:), D.act(:), idx(D.targets), D.delta, 'VariableNames', ...
-                {'TargetCell', 'TargetPref_1roi1_2roi2', 'Activated', 'TargetIndex', 'SameMinusOppositeInfluence'});
-            D.title = 'DMD pattern preference of targets and the cells they affect';
+                {'TargetCell', 'TargetPref_1A_2B', 'Activated', 'TargetIndex', 'SameMinusOppositeInfluence'});
+            D.title = sprintf('%s preference of targets and the cells they affect', ...
+                ternary(isW, sprintf('Whisker (%s vs %s)', pn{1}, pn{2}), 'DMD pattern'));
             figData.tuning = D;
             safeDelete(dlg);
             drawTN(pnlTN, D, styleOpts('tuning'));  refreshCb();
@@ -1713,6 +1846,21 @@ tl = newLayout(parent, 3, 3);
 nAll = numel(D.targets);
 onlyAct = isfield(o, 'slmOnlyAct') && o.slmOnlyAct;
 if onlyAct, keep = find(D.onAct); else, keep = 1:nAll; end
+keep = keep(:)';
+ordMode = 'order';
+if isfield(o, 'slmOrder'), ordMode = o.slmOrder; end
+if ~isfield(D, 'nearRoi'), D.nearRoi = zeros(1, nAll); end
+sv = D.onV(keep);  sv(~isfinite(sv)) = -Inf;
+grp = D.nearRoi(keep);  grp = grp(:)';  grp(grp == 0) = 3;
+switch ordMode
+    case 'resp'
+        [~, ord] = sort(sv, 'descend');
+    case 'roi'
+        [~, ord] = sortrows([grp(:), -sv(:)]);
+    otherwise
+        ord = 1:numel(keep);
+end
+keep = keep(ord);  grp = grp(ord);
 nT = numel(keep);  nR = nT;                    % square: stimulated x responding targeted cell
 Mk = D.M(keep, keep);
 ax = nexttile(tl, 1, [2 2]);
@@ -1732,6 +1880,18 @@ end
 hold(ax, 'on');
 for i = 1:nR
     rectangle(ax, 'Position', [i - 0.5, i - 0.5, 1, 1], 'EdgeColor', 'k', 'LineWidth', 0.75);
+end
+if strcmp(ordMode, 'roi') && nT > 0          % group boundaries and labels
+    gNames = {'roi 1', 'roi 2', 'no roi'};
+    for g = unique(grp)
+        ii = find(grp == g);
+        if ii(end) < nT
+            xline(ax, ii(end) + 0.5, 'k-', 'LineWidth', 1.5);  yline(ax, ii(end) + 0.5, 'k-', 'LineWidth', 1.5);
+        end
+        if g <= 2, gc = roiColor(g); else, gc = [0.4 0.4 0.4]; end
+        text(ax, mean(ii), 0.4, sprintf('nearest %s', gNames{g}), 'Color', gc, 'FontWeight', 'bold', ...
+            'HorizontalAlignment', 'center', 'VerticalAlignment', 'bottom', 'Clipping', 'off');
+    end
 end
 hold(ax, 'off');
 ax.YDir = 'reverse';  ax.XLim = [0.5 max(nT, 1) + 0.5];  ax.YLim = [0.5 max(nR, 1) + 0.5];
@@ -1790,21 +1950,12 @@ use = ismember(D.offT, keep);
 binEdges = 0:20:(max([D.offD; 0]) + 20);
 [~, bn] = histc(D.offD, binEdges); %#ok<HISTC>
 nb = numel(binEdges) - 1;
-[offMean, offSem] = binStats(D.offV(use), bn(use), nb);
 okb = use & bn > 0;
 offFrac = accumarray(bn(okb), double(D.offS(okb)), [nb 1], @mean, NaN)';
 ctr = binEdges(1:end-1) + diff(binEdges) / 2;
+
 ax = nexttile(tl, 8);
-hold(ax, 'on');
-shadedTrace(ax, ctr, offMean, offSem, [0.2 0.2 0.2]);
-yline(ax, 0, 'k:');
-hold(ax, 'off');
-xlabel(ax, 'Distance from target (px)');
-if strcmp(D.metric, 'z'), ylabel(ax, 'Non-target response (z)');
-elseif strcmp(D.metric, 'm'), ylabel(ax, 'Non-target \DeltaF/F (resp - base)');
-else, ylabel(ax, 'Non-target \DeltaF/F - blank'); end
-if onlyAct, title(ax, 'Off-target response vs distance (activated targets)', 'FontWeight', 'normal');
-else, title(ax, 'Off-target response vs distance', 'FontWeight', 'normal'); end
+exampleMap(ax, D, o);
 panelLetter(ax, 'e');
 
 ax = nexttile(tl, 9);
@@ -1906,8 +2057,9 @@ finishFigure(parent, o);
 end
 
 function drawTN(parent, D, o)
-tl = newLayout(parent, 2, 2);
-c1 = roiColor(1);  c2 = roiColor(2);
+tl = newLayout(parent, 3, 2);
+if ~isfield(D, 'pn'), D.pn = {'roi 1', 'roi 2'};  D.kind = 'DMD';  D.isW = false; end
+c1 = tnColor(D, 1);  c2 = tnColor(D, 2);
 
 ax = nexttile(tl, 1);
 hold(ax, 'on');
@@ -1921,7 +2073,7 @@ hold(ax, 'off');
 cm = interp1([0 0.5 1], [c2; 1 1 1; c1], linspace(0, 1, 256));
 colormap(ax, cm);  ax.CLim = [-1 1];
 mapAxes(ax, D.fov, o);
-cb = addCb(ax);  cb.Label.String = 'DMD preference (+1 roi 1, -1 roi 2)';
+cb = addCb(ax);  cb.Label.String = sprintf('%s preference (+1 %s, -1 %s)', D.kind, D.pn{1}, D.pn{2});
 title(ax, sprintf('Cell preference; targets = diamonds (n=%d)', numel(D.targets)), 'FontWeight', 'normal');
 panelLetter(ax, 'a');
 
@@ -1941,9 +2093,9 @@ end
 yline(ax, 0, 'k-');
 hold(ax, 'off');
 ax.XTick = [1 2];
-ax.XTickLabel = {sprintf('roi-1 targets (n=%d/%d)', nn(1), nn(2)), sprintf('roi-2 targets (n=%d/%d)', nn(3), nn(4))};
+ax.XTickLabel = {sprintf('%s targets (n=%d/%d)', D.pn{1}, nn(1), nn(2)), sprintf('%s targets (n=%d/%d)', D.pn{2}, nn(3), nn(4))};
 ylabel(ax, 'Responder \DeltaF/F');
-legend(ax, bh, {'roi-1-preferring responders', 'roi-2-preferring responders'}, 'Box', 'off', 'Location', 'best');
+legend(ax, bh, {[D.pn{1} '-preferring responders'], [D.pn{2} '-preferring responders']}, 'Box', 'off', 'Location', 'best');
 title(ax, 'Significant responders', 'FontWeight', 'normal');
 panelLetter(ax, 'b');
 
@@ -1965,23 +2117,149 @@ for g = 1:2
     v = D.delta(D.tL == g);
     v = v(isfinite(v));
     x = g + 0.15 * (rand(numel(v), 1) - 0.5);
-    scatter(ax, x, v, 14, roiColor(g), 'filled', 'MarkerEdgeColor', [0.2 0.2 0.2], 'LineWidth', 0.25);
+    scatter(ax, x, v, 14, tnColor(D, g), 'filled', 'MarkerEdgeColor', [0.2 0.2 0.2], 'LineWidth', 0.25);
     if ~isempty(v)
         errorbar(ax, g + 0.3, mean(v), std(v) / sqrt(numel(v)), 'ko', 'MarkerFaceColor', 'k', 'MarkerSize', 4);
     end
 end
 yline(ax, 0, 'k-');
 hold(ax, 'off');
-ax.XLim = [0.5 2.7];  ax.XTick = [1 2];  ax.XTickLabel = {'roi-1 targets', 'roi-2 targets'};
+ax.XLim = [0.5 2.7];  ax.XTick = [1 2];  ax.XTickLabel = {[D.pn{1} ' targets'], [D.pn{2} ' targets']};
 ylabel(ax, 'Same - opposite influence (z, distance-corrected)');
 title(ax, sprintf('Per target: %+.2f, t p = %.2g, sign p = %.2g (n=%d)', D.deltaTest.mean, ...
     D.deltaTest.pT, D.deltaTest.pSign, D.deltaTest.n), 'FontWeight', 'normal');
 panelLetter(ax, 'd');
+
+ax = nexttile(tl, 5);
+tunedMap(ax, D, o);
+panelLetter(ax, 'e');
+
+ax = nexttile(tl, 6);
+noiseCorrPanel(ax, D, o);
+panelLetter(ax, 'f');
 title(tl, D.title, 'FontWeight', 'bold');
 finishFigure(parent, o);
 end
 
 %% ====================================================================== figure helpers
+function tunedMap(ax, D, o)
+% Tuned cells coloured by preferred roi; cells in or near one roi but tuned to the other are circled
+hold(ax, 'on');
+scatter(ax, D.xy(:, 1), D.xy(:, 2), 4, [0.85 0.85 0.85], 'filled');
+for k = 1:2
+    m = D.pT == k;
+    if any(m), scatter(ax, D.xy(m, 1), D.xy(m, 2), 10, tnColor(D, k), 'filled'); end
+end
+drawRoiOutlines(ax, D.roi, size(D.xy, 1));
+if ~isempty(D.mis)
+    scatter(ax, D.xy(D.mis, 1), D.xy(D.mis, 2), 70, 'k', 'LineWidth', 1.2);
+    text(ax, D.xy(D.mis, 1) + 12, D.xy(D.mis, 2), arrayfun(@num2str, D.mis(:), 'UniformOutput', false), ...
+        'FontSize', max(o.fs - 1, 6));
+end
+hold(ax, 'off');
+mapAxes(ax, D.fov, o);
+if isfield(D, 'isW') && D.isW
+    title(ax, sprintf('Tuned cells: %s %d, %s %d', D.pn{1}, sum(D.pT == 1), D.pn{2}, sum(D.pT == 2)), ...
+        'FontWeight', 'normal');
+else
+    title(ax, sprintf('Tuned cells: roi 1 %d, roi 2 %d; circled: tuned to the other roi (%d)', ...
+        sum(D.pT == 1), sum(D.pT == 2), numel(D.mis)), 'FontWeight', 'normal');
+end
+end
+
+function noiseCorrPanel(ax, D, o)
+% Each tuned cell's distance-corrected noise correlation with roi-1-tuned vs roi-2-tuned cells
+if isfield(D, 'pn'), pn = D.pn; else, pn = {'roi 1', 'roi 2'}; end
+if all(isnan(D.rTo(:)))
+    text(ax, 0.5, 0.5, 'No noise correlations (too few trials)', 'Units', 'normalized', ...
+        'HorizontalAlignment', 'center');
+    axis(ax, 'off');
+    return
+end
+hold(ax, 'on');
+h = gobjects(0);  lab = {};
+for k = 1:2
+    m = D.pT == k & isfinite(D.rTo(:, 1));
+    if ~any(m), continue; end
+    h(end+1) = scatter(ax, D.rTo(m, 1), D.rTo(m, 2), 10, tnColor(D, k), 'filled', 'MarkerFaceAlpha', 0.6); %#ok<AGROW>
+    lab{end+1} = ['prefer ' pn{k}]; %#ok<AGROW>
+end
+mi = D.mis(isfinite(D.rTo(D.mis, 1)));
+if ~isempty(mi)
+    h(end+1) = scatter(ax, D.rTo(mi, 1), D.rTo(mi, 2), 70, 'k', 'LineWidth', 1.2);
+    lab{end+1} = 'in/near the other roi';
+    text(ax, D.rTo(mi, 1), D.rTo(mi, 2), arrayfun(@(c) sprintf('  %d', c), mi(:), 'UniformOutput', false), ...
+        'FontSize', max(o.fs - 1, 6));
+end
+v = D.rTo(isfinite(D.rTo));
+lo = min(v);  hi = max(v);  pad = 0.05 * max(hi - lo, eps);
+lims = [lo - pad, hi + pad];
+plot(ax, lims, lims, 'k-', 'LineWidth', 0.5);
+xline(ax, 0, 'k:');  yline(ax, 0, 'k:');
+hold(ax, 'off');
+ax.XLim = lims;  ax.YLim = lims;  axis(ax, 'square');
+xlabel(ax, sprintf('Noise corr. with %s-tuned cells', pn{1}));
+ylabel(ax, sprintf('Noise corr. with %s-tuned cells', pn{2}));
+legend(ax, h, lab, 'Box', 'off', 'Location', 'best');
+t1 = D.ncTest{1};  t2 = D.ncTest{2};
+title(ax, {'Noise correlation (no-DMD trials, distance-corrected)', ...
+    sprintf('own - other: %s cells %+.3f (p %.2g), %s cells %+.3f (p %.2g)', pn{1}, t1.mean, t1.pT, pn{2}, t2.mean, t2.pT)}, ...
+    'FontWeight', 'normal');
+end
+
+function c = tnColor(D, k)
+% colours of the two preferences: DMD roi colours, or orange / green for whisker A / B
+if isfield(D, 'isW') && D.isW
+    cols = [0.85 0.4 0.05; 0.15 0.55 0.25];  c = cols(k, :);
+else
+    c = roiColor(k);
+end
+end
+
+function T = dmdTrials(Dt, k, src)
+% single-trial responses (cells x trials) to DMD roi k from a DMD source (see dmdSourceStats)
+if src > 0
+    p = Dt.parts{k};  T = p.R.resp(:, p.trials);
+elseif src == -1
+    T = Dt.pool{k}.stim;
+else
+    T = Dt.pool{k}.stim(:, Dt.parts{k}.cs);
+end
+end
+
+function dmin = roiMaskDist(roi, xy, cells)
+% distance (px) of each listed cell to the mask of DMD roi 1 and 2 (0 inside); Inf without a mask
+dmin = inf(numel(cells), 2);
+if isempty(roi) || numel(roi.cellRoi) < max(cells), return; end
+for k = 1:2
+    m = any(roi.masks(:, :, roi.roiIdx == k), 3);
+    [r, c] = find(m);
+    if isempty(r), continue; end
+    for i = 1:numel(cells)
+        dmin(i, k) = sqrt(min((c - xy(cells(i), 1)).^2 + (r - xy(cells(i), 2)).^2));
+    end
+end
+end
+
+function zone = roiZones(roi, xy, nC, nearPx)
+% 1 or 2: inside that roi (within 2 px of its mask) or within nearPx of only that roi; 0 otherwise
+zone = zeros(nC, 1);
+if isempty(roi) || numel(roi.cellRoi) ~= nC, return; end
+dmin = inf(nC, 2);
+for k = 1:2
+    m = any(roi.masks(:, :, roi.roiIdx == k), 3);
+    [r, c] = find(m);
+    if isempty(r), continue; end
+    for i = 1:nC
+        dmin(i, k) = sqrt(min((c - xy(i, 1)).^2 + (r - xy(i, 2)).^2));
+    end
+end
+inside = ismember(roi.cellRoi(:), [1 2]);
+zone(inside) = roi.cellRoi(inside);
+n1 = ~inside & dmin(:, 1) <= nearPx;  n2 = ~inside & dmin(:, 2) <= nearPx;
+zone(n1 & ~n2) = 1;  zone(n2 & ~n1) = 2;
+end
+
 function excl = parseExclusions(lines)
 % One line per block type: "<type> <block numbers> % note", e.g.
 %   DMDcellseries 1 2 % DMD laser issues
@@ -2101,6 +2379,44 @@ if isempty(strtrim(str)), return; end
 v = str2num(str); %#ok<ST2NM>
 tr = v(isfinite(v));
 tr = tr(:)';
+end
+
+function exampleMap(ax, D, o)
+% Every cell's response to stimulation of the example target; significant responders emphasised
+if ~isfield(D, 'exMapV') || isempty(D.exMapV)
+    text(ax, 0.5, 0.5, 'No example target', 'Units', 'normalized', 'HorizontalAlignment', 'center');
+    axis(ax, 'off');
+    return
+end
+v = D.exMapV(:);  sg = D.exMapSig(:);
+n = size(D.xy, 1);
+isT = false(n, 1);  isT(D.ex) = true;
+ok = isfinite(v) & ~isT;
+lim = robustAbsMax(v(ok));
+if ~(lim > 0), lim = 1; end
+hold(ax, 'on');
+nb = ~isfinite(v) & ~isT;
+if any(nb), scatter(ax, D.xy(nb, 1), D.xy(nb, 2), 6, [0.85 0.85 0.85], 'x'); end
+ns = ok & ~sg;
+scatter(ax, D.xy(ns, 1), D.xy(ns, 2), 8, v(ns), 'filled');
+ys = ok & sg;
+if any(ys)
+    scatter(ax, D.xy(ys, 1), D.xy(ys, 2), 30, v(ys), 'filled', 'MarkerEdgeColor', [0.1 0.1 0.1], 'LineWidth', 0.6);
+end
+drawRoiOutlines(ax, D.roi, n);
+plot(ax, D.xy(D.ex, 1), D.xy(D.ex, 2), 'p', 'MarkerSize', 13, 'MarkerFaceColor', [1 0.85 0], ...
+    'MarkerEdgeColor', 'k', 'LineWidth', 0.8);
+hold(ax, 'off');
+colormap(ax, bwr(256));  ax.CLim = [-lim lim];
+mapAxes(ax, D.fov, o);
+cb = addCb(ax);
+switch D.metric
+    case 'z', cb.Label.String = 'Response (z vs SLM blank)';
+    case 'm', cb.Label.String = '\DeltaF/F (response - baseline)';
+    otherwise, cb.Label.String = '\DeltaF/F - blank';
+end
+title(ax, sprintf('Stimulating cell %d (star): %d significant responders (%d excited)', D.ex, D.exNResp, D.exNExc), ...
+    'FontWeight', 'normal');
 end
 
 function X = cellTrialsLocal(Bk, R, k, trials)
